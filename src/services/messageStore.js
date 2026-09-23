@@ -1,0 +1,285 @@
+import prisma from '../lib/prisma.js';
+import bus from '../lib/events.js';
+
+// Tipos de mensaje de sistema que no se muestran en el inbox
+const IGNORED_TYPES = new Set([
+  'e2e_notification',
+  'notification_template',
+  'notification',
+  'gp2',
+  'protocol',
+  'call_log',
+  'ciphertext',
+  'broadcast_notification',
+]);
+
+// ACK de whatsapp-web.js → estado legible
+const ACK_STATUS = {
+  '-1': 'failed',
+  0: 'pending',
+  1: 'sent',
+  2: 'delivered',
+  3: 'read',
+  4: 'read',
+};
+
+export const ackToStatus = (ack) => ACK_STATUS[ack] || 'sent';
+
+// ── Cache businessId (humano) → { id, userId } ───────────────
+const businessCache = new Map();
+
+/**
+ * Resuelve el registro Business a partir del businessId humano.
+ * Cachea el resultado porque se consulta en cada mensaje.
+ */
+export async function resolveBusiness(businessId) {
+  if (businessCache.has(businessId)) return businessCache.get(businessId);
+  const business = await prisma.business.findUnique({
+    where: { businessId },
+    select: { id: true, userId: true, businessId: true, automationsEnabled: true },
+  });
+  if (business) businessCache.set(businessId, business);
+  return business;
+}
+
+export function invalidateBusinessCache(businessId) {
+  businessCache.delete(businessId);
+}
+
+const previewOf = (body, type) => {
+  const text = body?.trim() || `[${type}]`;
+  return text.length > 120 ? `${text.slice(0, 117)}...` : text;
+};
+
+/**
+ * Obtiene nombre / teléfono / grupo de un chat de WhatsApp.
+ * Todas las llamadas a WhatsApp Web son best-effort (pueden fallar).
+ */
+async function describeChat(msg, waChatId) {
+  const info = {
+    name: null,
+    phone: waChatId.endsWith('@c.us') ? waChatId.split('@')[0] : null,
+    isGroup: waChatId.endsWith('@g.us'),
+  };
+
+  try {
+    const chat = await msg.getChat();
+    info.name = chat?.name || null;
+    info.isGroup = !!chat?.isGroup;
+  } catch {
+    /* ignorar */
+  }
+
+  if (!info.isGroup) {
+    try {
+      // Para mensajes entrantes, el contacto es el remitente.
+      // Para salientes, getContact() devuelve el propio usuario, así que no se usa.
+      if (!msg.fromMe) {
+        const contact = await msg.getContact();
+        // Prioridad: nombre en la agenda > nombre del chat > nombre de perfil (pushname).
+        // Si el chat no tiene nombre real (solo el número), el pushname es mejor.
+        const chatNameIsNumber = !info.name || /^[+\d\s()-]+$/.test(info.name);
+        info.name =
+          contact?.name ||
+          (chatNameIsNumber ? contact?.pushname || info.name : info.name) ||
+          null;
+        if (contact?.number) info.phone = contact.number;
+      }
+    } catch {
+      /* ignorar */
+    }
+  }
+
+  return info;
+}
+
+/**
+ * Crea o actualiza un chat y le aplica el último mensaje.
+ */
+async function touchChat(business, waChatId, info, { body, type, timestamp, incoming }) {
+  const preview = previewOf(body, type);
+  return prisma.chat.upsert({
+    where: {
+      businessId_waChatId: { businessId: business.id, waChatId },
+    },
+    create: {
+      businessId: business.id,
+      waChatId,
+      name: info.name,
+      phone: info.phone,
+      isGroup: info.isGroup,
+      lastMessageAt: timestamp,
+      lastMessage: preview,
+      unreadCount: incoming ? 1 : 0,
+    },
+    update: {
+      ...(info.name && { name: info.name }),
+      ...(info.phone && { phone: info.phone }),
+      lastMessageAt: timestamp,
+      lastMessage: preview,
+      archived: false,
+      ...(incoming
+        ? { unreadCount: { increment: 1 } }
+        : { unreadCount: 0 }), // si respondimos, la conversación se considera leída
+    },
+  });
+}
+
+/**
+ * Upsert de un mensaje por (businessId, waMessageId), tolerante a carreras:
+ * `message_create` y la respuesta de `sendMessage()` pueden llegar casi a la vez.
+ */
+async function upsertMessage(where, create, update) {
+  try {
+    return await prisma.message.upsert({ where, create, update });
+  } catch (err) {
+    if (err.code !== 'P2002') throw err;
+    return prisma.message.update({ where, data: update });
+  }
+}
+
+/**
+ * Persiste un mensaje recibido desde whatsapp-web.js (evento `message_create`).
+ * Sirve tanto para entrantes como salientes (incluye los enviados desde el celular).
+ *
+ * @returns {Promise<{ chat, message, created } | null>}
+ */
+export async function saveWaMessage(businessId, msg, { source } = {}) {
+  if (!msg?.id?._serialized) return null;
+  if (IGNORED_TYPES.has(msg.type)) return null;
+  if (msg.isStatus || msg.from === 'status@broadcast') return null;
+
+  const business = await resolveBusiness(businessId);
+  if (!business) return null;
+
+  const incoming = !msg.fromMe;
+  const waChatId = incoming ? msg.from : msg.to;
+  if (!waChatId) return null;
+
+  const body = msg.body || '';
+  const timestamp = msg.timestamp ? new Date(msg.timestamp * 1000) : new Date();
+
+  const existing = await prisma.message.findUnique({
+    where: {
+      businessId_waMessageId: {
+        businessId: business.id,
+        waMessageId: msg.id._serialized,
+      },
+    },
+    select: { id: true },
+  });
+
+  const info = await describeChat(msg, waChatId);
+  const chat = existing
+    ? await prisma.chat.findUnique({
+        where: { businessId_waChatId: { businessId: business.id, waChatId } },
+      })
+    : await touchChat(business, waChatId, info, {
+        body,
+        type: msg.type,
+        timestamp,
+        incoming,
+      });
+
+  if (!chat) return null;
+
+  const message = await upsertMessage(
+    {
+      businessId_waMessageId: {
+        businessId: business.id,
+        waMessageId: msg.id._serialized,
+      },
+    },
+    {
+      businessId: business.id,
+      chatId: chat.id,
+      waMessageId: msg.id._serialized,
+      direction: incoming ? 'in' : 'out',
+      body,
+      type: msg.type || 'chat',
+      hasMedia: !!msg.hasMedia,
+      status: incoming ? 'received' : ackToStatus(msg.ack),
+      source: incoming ? null : source || 'phone',
+      author: msg.author || null,
+      timestamp,
+    },
+    // Si ya existía, solo completar el origen cuando nos lo indican
+    source ? { source } : {},
+  );
+
+  if (!existing) {
+    bus.publish('message.new', businessId, {
+      message,
+      chat,
+      userId: business.userId,
+    });
+    bus.publish('chat.updated', businessId, { chat, userId: business.userId });
+  }
+
+  return { chat, message, created: !existing };
+}
+
+/**
+ * Actualiza el estado de entrega (ACK) de un mensaje saliente.
+ */
+export async function updateAck(businessId, msg, ack) {
+  const business = await resolveBusiness(businessId);
+  if (!business || !msg?.id?._serialized) return;
+
+  const status = ackToStatus(ack);
+  const result = await prisma.message.updateMany({
+    where: { businessId: business.id, waMessageId: msg.id._serialized },
+    data: { status },
+  });
+
+  if (result.count > 0) {
+    bus.publish('message.status', businessId, {
+      waMessageId: msg.id._serialized,
+      status,
+      userId: business.userId,
+    });
+  }
+}
+
+/**
+ * Registra un intento de envío fallido (no existe waMessageId).
+ */
+export async function recordFailedOutgoing(businessId, waChatId, body, source, error) {
+  const business = await resolveBusiness(businessId);
+  if (!business) return null;
+
+  const chat = await prisma.chat.upsert({
+    where: { businessId_waChatId: { businessId: business.id, waChatId } },
+    create: {
+      businessId: business.id,
+      waChatId,
+      phone: waChatId.endsWith('@c.us') ? waChatId.split('@')[0] : null,
+    },
+    update: {},
+  });
+
+  const message = await prisma.message.create({
+    data: {
+      businessId: business.id,
+      chatId: chat.id,
+      direction: 'out',
+      body,
+      status: 'failed',
+      error,
+      source,
+    },
+  });
+
+  bus.publish('message.new', businessId, { message, chat, userId: business.userId });
+  return message;
+}
+
+/**
+ * Marca un chat como leído en nuestra DB.
+ */
+export async function markChatRead(chatId) {
+  return prisma.chat.update({
+    where: { id: chatId },
+    data: { unreadCount: 0 },
+  });
+}

@@ -1,0 +1,220 @@
+import express from 'express';
+import { z } from 'zod';
+import prisma from '../lib/prisma.js';
+import whatsappManager from '../whatsapp/whatsappManager.js';
+import { markChatRead } from '../services/messageStore.js';
+import bus from '../lib/events.js';
+import {
+  sendManagerError,
+  sendValidationError,
+  requestSource,
+  audit,
+} from '../lib/routeHelpers.js';
+
+const router = express.Router();
+
+const chatSelect = {
+  id: true,
+  waChatId: true,
+  name: true,
+  phone: true,
+  isGroup: true,
+  unreadCount: true,
+  lastMessageAt: true,
+  lastMessage: true,
+  archived: true,
+  business: { select: { businessId: true, name: true } },
+};
+
+/**
+ * Carga un chat verificando que pertenezca al usuario. Responde 404 si no.
+ */
+async function loadOwnedChat(req, res) {
+  const chat = await prisma.chat.findFirst({
+    where: { id: req.params.chatId, business: { userId: req.user.id, active: true } },
+    include: { business: { select: { id: true, businessId: true, name: true } } },
+  });
+  if (!chat) {
+    res.status(404).json({ error: 'Conversación no encontrada', code: 'CHAT_NOT_FOUND' });
+    return null;
+  }
+  return chat;
+}
+
+/**
+ * GET /chats — Conversaciones del usuario, más recientes primero.
+ * Query: businessId?, search?, filter=all|unread|archived, limit (1-100), cursor (ISO de lastMessageAt)
+ */
+router.get('/', async (req, res) => {
+  const { businessId, search, filter = 'all', cursor } = req.query;
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 40, 1), 100);
+
+  const where = {
+    business: {
+      userId: req.user.id,
+      active: true,
+      ...(typeof businessId === 'string' && businessId && { businessId }),
+    },
+    archived: filter === 'archived',
+    ...(filter === 'unread' && { unreadCount: { gt: 0 } }),
+    ...(typeof cursor === 'string' && cursor && { lastMessageAt: { lt: new Date(cursor) } }),
+  };
+
+  if (typeof search === 'string' && search.trim()) {
+    const q = search.trim();
+    where.OR = [
+      { name: { contains: q, mode: 'insensitive' } },
+      { phone: { contains: q.replaceAll(/\D/g, '') || q } },
+      { lastMessage: { contains: q, mode: 'insensitive' } },
+    ];
+  }
+
+  const chats = await prisma.chat.findMany({
+    where,
+    orderBy: [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }],
+    take: limit,
+    select: chatSelect,
+  });
+
+  const last = chats.at(-1);
+  res.json({
+    chats,
+    nextCursor: chats.length === limit && last?.lastMessageAt ? last.lastMessageAt : null,
+  });
+});
+
+/**
+ * GET /chats/:chatId — Detalle de una conversación
+ */
+router.get('/:chatId', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  res.json({
+    ...chat,
+    sessionStatus: whatsappManager.getSessionStatus(chat.business.businessId),
+  });
+});
+
+/**
+ * GET /chats/:chatId/messages — Mensajes paginados hacia atrás.
+ * Query: before (ISO), limit (1-100). Devuelve en orden cronológico ascendente.
+ */
+router.get('/:chatId/messages', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+  const before = typeof req.query.before === 'string' ? new Date(req.query.before) : null;
+
+  const rows = await prisma.message.findMany({
+    where: {
+      chatId: chat.id,
+      ...(before && !isNaN(before) && { timestamp: { lt: before } }),
+    },
+    orderBy: { timestamp: 'desc' },
+    take: limit,
+  });
+
+  res.json({
+    messages: rows.reverse(),
+    hasMore: rows.length === limit,
+  });
+});
+
+const sendSchema = z.object({
+  body: z
+    .string()
+    .trim()
+    .min(1, 'El mensaje no puede estar vacío')
+    .max(4096, 'El mensaje no puede superar 4096 caracteres'),
+  quotedMessageId: z.string().optional(),
+});
+
+/**
+ * POST /chats/:chatId/messages — Responder en una conversación existente
+ */
+router.post('/:chatId/messages', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+
+  const parsed = sendSchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+
+  try {
+    const data = await whatsappManager.sendMessage(
+      chat.business.businessId,
+      chat.waChatId,
+      parsed.data.body,
+      { source: requestSource(req), quotedMessageId: parsed.data.quotedMessageId },
+    );
+    await audit(req, 'message.send', chat.business.businessId, {
+      to: chat.phone || chat.waChatId,
+    });
+    res.status(201).json({ success: true, data });
+  } catch (err) {
+    sendManagerError(res, err);
+  }
+});
+
+/**
+ * POST /chats/:chatId/read — Marca como leída (en la DB y en WhatsApp)
+ */
+router.post('/:chatId/read', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+
+  const updated = await markChatRead(chat.id);
+  const seen = await whatsappManager.sendSeen(chat.business.businessId, chat.waChatId);
+  bus.publish('chat.updated', chat.business.businessId, {
+    chat: updated,
+    userId: req.user.id,
+  });
+  res.json({ success: true, seenOnWhatsApp: seen });
+});
+
+/**
+ * POST /chats/:chatId/sync — Importa historial de la conversación desde WhatsApp
+ */
+router.post('/:chatId/sync', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  try {
+    const result = await whatsappManager.syncChatHistory(
+      chat.business.businessId,
+      chat.waChatId,
+      Math.min(parseInt(req.body?.limit, 10) || 50, 200),
+    );
+    res.json(result);
+  } catch (err) {
+    sendManagerError(res, err);
+  }
+});
+
+const patchSchema = z.object({
+  archived: z.boolean().optional(),
+  name: z.string().trim().min(1).max(100).optional(),
+});
+
+/**
+ * PATCH /chats/:chatId — Archivar / renombrar contacto
+ */
+router.patch('/:chatId', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+
+  const parsed = patchSchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+
+  const updated = await prisma.chat.update({
+    where: { id: chat.id },
+    data: parsed.data,
+    select: chatSelect,
+  });
+  bus.publish('chat.updated', chat.business.businessId, {
+    chat: updated,
+    userId: req.user.id,
+  });
+  res.json(updated);
+});
+
+export default router;

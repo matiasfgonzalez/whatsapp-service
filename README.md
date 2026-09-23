@@ -607,34 +607,83 @@ Requieren header: `Authorization: Bearer <clerk_session_token>`
 | `DELETE` | `/api/v1/api-keys`            | Desactivar tu API Key                    |
 | `POST`   | `/api/v1/api-keys/regenerate` | Regenerar API Key (invalida la anterior) |
 
-### Rutas protegidas por API Key
+### Rutas de WhatsApp, bandeja y automatizaciones
 
-Requieren header: `x-api-key: whsvc_...`
+Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integraciones) o
+`Authorization: Bearer <clerk_token>` (dashboard). Siempre operan solo sobre sesiones del usuario.
 
-| Método | Ruta                                  | Descripción                                                |
-| ------ | ------------------------------------- | ---------------------------------------------------------- |
-| `POST` | `/api/v1/whatsapp/init`               | Iniciar sesión de WhatsApp (registra businessId como tuyo) |
-| `GET`  | `/api/v1/whatsapp/qr/:businessId`     | Obtener código QR en base64 (solo tus negocios)            |
-| `POST` | `/api/v1/whatsapp/send`               | Enviar mensaje a una sesión específica (solo tus negocios) |
-| `POST` | `/api/v1/whatsapp/send-message`       | Enviar mensaje usando cualquier sesión tuya conectada      |
-| `GET`  | `/api/v1/whatsapp/status/:businessId` | Estado de conexión de una sesión (solo tus negocios)       |
-| `GET`  | `/api/v1/whatsapp/sessions`           | Listar tus sesiones activas                                |
-| `GET`  | `/api/v1/whatsapp/businesses`         | Listar tus negocios registrados con estado de sesión       |
-| `POST` | `/api/v1/whatsapp/logout`             | Cerrar y destruir una sesión (solo tus negocios)           |
-| `POST` | `/api/v1/whatsapp/restart`            | Reiniciar una sesión (solo tus negocios)                   |
+**Sesiones (`/api/v1/whatsapp`)**
 
-### Códigos de error comunes
+| Método   | Ruta                          | Descripción |
+| -------- | ----------------------------- | ----------- |
+| `POST`   | `/init`                       | Crea (si no existe) e inicia una sesión. Responde al instante; el QR llega por `/events` o `/qr` |
+| `GET`    | `/qr/:businessId`             | QR en base64 |
+| `GET`    | `/status/:businessId`         | `{ status, connected, hasQR, error }` |
+| `GET`    | `/profile/:businessId`        | Nombre, teléfono, plataforma y foto del número conectado |
+| `GET`    | `/contacts/:businessId`       | Contactos (`?search=&limit=`, `limit=0` = todos) |
+| `POST`   | `/send`                       | `{ businessId, to, message }` — valida que el número tenga WhatsApp |
+| `POST`   | `/send-message`               | `{ to, message }` — usa la primera sesión conectada |
+| `POST`   | `/sync/:businessId`           | Importa chats y mensajes recientes desde el teléfono |
+| `POST`   | `/restart`                    | Reinicia el navegador conservando la vinculación |
+| `POST`   | `/logout`                     | Desvincula el dispositivo (requiere QR nuevo) |
+| `GET`    | `/businesses`                 | Sesiones con estado, teléfono, chats y no leídos |
+| `GET`    | `/businesses/:businessId`     | Detalle de una sesión |
+| `PATCH`  | `/businesses/:businessId`     | `{ name?, automationsEnabled? }` |
+| `DELETE` | `/businesses/:businessId`     | Desvincula, borra credenciales locales y desactiva (el historial queda) |
 
-| Código | Significado                                                                     |
-| ------ | ------------------------------------------------------------------------------- |
-| `400`  | Parámetros inválidos (businessId, to, message)                                  |
-| `401`  | Falta token de Clerk o API Key, o son inválidos                                 |
-| `403`  | API Key desactivada/expirada, usuario desactivado, o businessId de otro usuario |
-| `404`  | Recurso no encontrado (sesión, QR, usuario, API Key)                            |
-| `409`  | Conflicto (e.g., email ya registrado)                                           |
-| `429`  | Rate limit alcanzado (100 req/15 min por IP)                                    |
-| `500`  | Error interno del servidor                                                      |
-| `503`  | No hay sesiones de WhatsApp conectadas (para `send-message`)                    |
+**Bandeja (`/api/v1/chats`)** — todos los mensajes (entrantes, salientes, enviados desde el teléfono) se guardan en la DB.
+
+| Método  | Ruta                  | Descripción |
+| ------- | --------------------- | ----------- |
+| `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|archived&cursor=` |
+| `GET`   | `/:chatId`            | Detalle |
+| `GET`   | `/:chatId/messages`   | Mensajes `?before=<ISO>&limit=` (orden cronológico) |
+| `POST`  | `/:chatId/messages`   | Responder `{ body, quotedMessageId? }` |
+| `POST`  | `/:chatId/read`       | Marca leído (DB + tildes azules en WhatsApp) |
+| `POST`  | `/:chatId/sync`       | Importa historial de esa conversación |
+| `PATCH` | `/:chatId`            | `{ archived?, name? }` |
+
+**Automatizaciones, programados, plantillas, métricas**
+
+| Método   | Ruta                         | Descripción |
+| -------- | ---------------------------- | ----------- |
+| `GET/POST` | `/api/v1/automations`      | Reglas de respuesta automática (`matchType`: any, contains, exact, starts_with, regex, first_message; `schedule`: always, inside, outside + `businessHours`) |
+| `PATCH/DELETE` | `/api/v1/automations/:id` | Editar / borrar regla |
+| `POST`   | `/api/v1/automations/test`   | Simula qué regla respondería `{ businessId, text }` (no envía) |
+| `GET/POST` | `/api/v1/scheduled`        | Mensajes programados `{ businessId, to, body, sendAt }` |
+| `DELETE` | `/api/v1/scheduled/:id`      | Cancelar uno pendiente |
+| `GET/POST/PUT/DELETE` | `/api/v1/templates[/:id]` | Plantillas del usuario |
+| `GET`    | `/api/v1/stats`              | Métricas del día + serie de 14 días |
+| `GET`    | `/api/v1/audit-logs`         | Auditoría `?page=&limit=&action=` |
+| `GET`    | `/api/v1/events`             | **Server-Sent Events**: `session.status`, `message.new`, `message.status`, `chat.updated` |
+
+### Reglas de negocio importantes
+
+- **Anti-ban:** cada sesión envía de a un mensaje por vez, con una pausa mínima
+  (`SEND_MIN_INTERVAL_MS` + jitter). Las respuestas automáticas esperan 1,5–3,5 s y
+  respetan un *cooldown* por chat para no contestar lo mismo varias veces.
+- **Validación de destino:** antes de enviar se consulta `getNumberId()`; si el número no
+  tiene WhatsApp se responde `422 NOT_ON_WHATSAPP` (también resuelve el "9" de Argentina).
+- **Reconexión:** al reiniciar el servidor se reabren las sesiones con credenciales guardadas
+  (`RESTORE_SESSIONS`). Ante caídas de red se reintenta con backoff; un logout desde el
+  teléfono no se reintenta.
+- **Programados:** se procesan cada 20 s; si la sesión está desconectada se reintentan
+  hasta 3 veces cada 5 min.
+
+### Códigos de error
+
+Las respuestas de error tienen la forma `{ error, code, fields? }`.
+
+| Código HTTP | `code` típico | Significado |
+| ----------- | ------------- | ----------- |
+| `400` | `VALIDATION`, `INVALID_NUMBER` | Datos inválidos (`fields` indica cuál) |
+| `401` | — | Falta token de Clerk o API Key, o son inválidos |
+| `403` | `FORBIDDEN`, `INACTIVE` | API Key desactivada, o recurso de otro usuario |
+| `404` | `BUSINESS_NOT_FOUND`, `CHAT_NOT_FOUND`, `SESSION_NOT_FOUND` | No existe |
+| `409` | `SESSION_NOT_CONNECTED`, `NO_CONNECTED_SESSIONS`, `BUSINESS_TAKEN` | Estado incompatible |
+| `422` | `NOT_ON_WHATSAPP` | El número no tiene WhatsApp |
+| `429` | — | Rate limit |
+| `500` | `INTERNAL` | Error interno |
 
 ---
 

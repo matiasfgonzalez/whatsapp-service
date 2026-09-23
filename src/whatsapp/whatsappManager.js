@@ -1,213 +1,507 @@
+import fs from 'fs';
+import path from 'path';
 import pkg from 'whatsapp-web.js';
 import qrcode from 'qrcode';
+import prisma from '../lib/prisma.js';
+import bus from '../lib/events.js';
+import { normalizePhone, isWaChatId } from '../lib/phone.js';
+import {
+  saveWaMessage,
+  updateAck,
+  recordFailedOutgoing,
+  resolveBusiness,
+} from '../services/messageStore.js';
 
 const { Client, LocalAuth } = pkg;
 
+const SESSIONS_DIR = './sessions';
+
+// Intervalo mínimo entre envíos de una misma sesión (anti-ban). Se suma un jitter aleatorio.
+const SEND_MIN_INTERVAL_MS = Number(process.env.SEND_MIN_INTERVAL_MS || 1500);
+const SEND_JITTER_MS = Number(process.env.SEND_JITTER_MS || 1000);
+
+// Reconexión automática ante caídas que no sean un logout del usuario
+const MAX_RECONNECT_ATTEMPTS = 5;
+const RECONNECT_DELAY_MS = 15_000;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Estados posibles de una sesión (lo que ve el dashboard):
+ *   initializing → waiting_qr → connecting → connected
+ *   disconnected (con `error` opcional) | not_found
+ */
 class WhatsAppManager {
   constructor() {
-    this.clients = new Map(); // businessId → client
-    this.qrCodes = new Map(); // businessId → qr base64
-    this.initializing = new Set(); // businessIds en proceso de init (evitar race conditions)
+    this.clients = new Map(); // businessId → Client
+    this.state = new Map(); // businessId → { status, qr, error, updatedAt }
+    this.sendQueues = new Map(); // businessId → Promise (cadena de envíos)
+    this.lastSendAt = new Map(); // businessId → timestamp
+    this.reconnectAttempts = new Map(); // businessId → n
+    this.manualStops = new Set(); // businessIds cerrados a propósito (no reconectar)
   }
 
+  // ─── Estado ─────────────────────────────────────────────
+
+  _setState(businessId, patch) {
+    const prev = this.state.get(businessId) || {};
+    const next = { ...prev, ...patch, updatedAt: Date.now() };
+    this.state.set(businessId, next);
+
+    resolveBusiness(businessId)
+      .then((b) =>
+        bus.publish('session.status', businessId, {
+          status: next.status,
+          hasQR: !!next.qr,
+          error: next.error || null,
+          userId: b?.userId,
+        }),
+      )
+      .catch(() => {});
+  }
+
+  getSessionStatus(businessId) {
+    return this.state.get(businessId)?.status || 'not_found';
+  }
+
+  getSessionError(businessId) {
+    return this.state.get(businessId)?.error || null;
+  }
+
+  isConnected(businessId) {
+    return this.getSessionStatus(businessId) === 'connected';
+  }
+
+  getQR(businessId) {
+    return this.state.get(businessId)?.qr || null;
+  }
+
+  // ─── Ciclo de vida ──────────────────────────────────────
+
   /**
-   * Inicializa una sesión de WhatsApp para un negocio.
-   * Protege contra inicializaciones duplicadas simultáneas.
+   * Inicializa una sesión de WhatsApp. NO bloquea hasta que el navegador arranque:
+   * devuelve inmediatamente y el progreso se informa por eventos (session.status).
    */
   async initSession(businessId) {
-    // Sesión ya activa
-    if (this.clients.has(businessId)) {
-      const client = this.clients.get(businessId);
-      return {
-        message: 'La sesión ya existe',
-        status: client.info ? 'connected' : 'waiting_qr',
-      };
+    const current = this.getSessionStatus(businessId);
+    if (this.clients.has(businessId) && current !== 'disconnected') {
+      return { message: 'La sesión ya existe', status: current };
     }
 
-    // Protección contra race conditions
-    if (this.initializing.has(businessId)) {
-      return { message: 'La sesión se está inicializando, espera un momento' };
-    }
+    this.manualStops.delete(businessId);
+    this._setState(businessId, { status: 'initializing', qr: null, error: null });
 
-    this.initializing.add(businessId);
+    const client = new Client({
+      authStrategy: new LocalAuth({ clientId: businessId, dataPath: SESSIONS_DIR }),
+      puppeteer: {
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-gpu',
+        ],
+      },
+    });
+
+    this.clients.set(businessId, client);
+    this._bindEvents(businessId, client);
+
+    client.initialize().catch((err) => {
+      console.error(`❌ Error inicializando ${businessId}:`, err.message);
+      this._setState(businessId, {
+        status: 'disconnected',
+        qr: null,
+        error: `No se pudo iniciar WhatsApp: ${err.message}`,
+      });
+      this._destroyClient(businessId);
+    });
+
+    return { message: 'Sesión inicializándose', status: 'initializing' };
+  }
+
+  _bindEvents(businessId, client) {
+    client.on('qr', async (qr) => {
+      try {
+        const qrImage = await qrcode.toDataURL(qr);
+        this._setState(businessId, { status: 'waiting_qr', qr: qrImage });
+        console.log(`📲 QR generado para ${businessId}`);
+      } catch (err) {
+        console.error(`❌ Error generando QR para ${businessId}:`, err.message);
+      }
+    });
+
+    client.on('authenticated', () => {
+      console.log(`🔐 Autenticado: ${businessId}`);
+      this._setState(businessId, { status: 'connecting', qr: null });
+    });
+
+    client.on('ready', async () => {
+      console.log(`✅ WhatsApp listo para ${businessId}`);
+      this.reconnectAttempts.delete(businessId);
+      this._setState(businessId, { status: 'connected', qr: null, error: null });
+
+      const phone = client.info?.wid?.user || null;
+      prisma.business
+        .update({
+          where: { businessId },
+          data: { phone, lastConnected: new Date() },
+        })
+        .catch(() => {});
+    });
+
+    client.on('auth_failure', (msg) => {
+      console.error(`🚫 Fallo de autenticación para ${businessId}:`, msg);
+      this.manualStops.add(businessId);
+      this._setState(businessId, {
+        status: 'disconnected',
+        qr: null,
+        error: 'La vinculación falló. Volvé a escanear el código QR.',
+      });
+      this._destroyClient(businessId);
+    });
+
+    client.on('disconnected', (reason) => {
+      console.log(`❌ Desconectado ${businessId}: ${reason}`);
+      const loggedOut = reason === 'LOGOUT' || reason === 'UNPAIRED';
+      this._setState(businessId, {
+        status: 'disconnected',
+        qr: null,
+        error: loggedOut
+          ? 'El dispositivo fue desvinculado desde el teléfono.'
+          : `Conexión perdida (${reason}).`,
+      });
+      this._destroyClient(businessId).then(() => {
+        if (!loggedOut) this._scheduleReconnect(businessId);
+      });
+    });
+
+    // Persistir TODOS los mensajes (entrantes y salientes, incluso desde el celular)
+    client.on('message_create', (msg) => {
+      saveWaMessage(businessId, msg).catch((err) =>
+        console.error(`❌ Error guardando mensaje (${businessId}):`, err.message),
+      );
+    });
+
+    client.on('message_ack', (msg, ack) => {
+      updateAck(businessId, msg, ack).catch(() => {});
+    });
+
+    client.on('error', (err) => {
+      console.error(`💥 Error en cliente ${businessId}:`, err.message);
+    });
+  }
+
+  _scheduleReconnect(businessId) {
+    if (this.manualStops.has(businessId)) return;
+    const attempts = (this.reconnectAttempts.get(businessId) || 0) + 1;
+    if (attempts > MAX_RECONNECT_ATTEMPTS) {
+      console.warn(`⚠️  ${businessId}: se agotaron los reintentos de reconexión`);
+      return;
+    }
+    this.reconnectAttempts.set(businessId, attempts);
+    const delay = RECONNECT_DELAY_MS * attempts;
+    console.log(`🔁 Reconectando ${businessId} en ${delay / 1000}s (intento ${attempts})`);
+    setTimeout(() => {
+      if (!this.manualStops.has(businessId) && !this.clients.has(businessId)) {
+        this.initSession(businessId).catch(() => {});
+      }
+    }, delay);
+  }
+
+  async _destroyClient(businessId) {
+    const client = this.clients.get(businessId);
+    this.clients.delete(businessId);
+    this.sendQueues.delete(businessId);
+    if (client) {
+      try {
+        await client.destroy();
+      } catch {
+        /* ya estaba cerrado */
+      }
+    }
+  }
+
+  /**
+   * Cierra la sesión y desvincula el dispositivo (requiere QR nuevo).
+   */
+  async logout(businessId) {
+    const client = this.clients.get(businessId);
+    this.manualStops.add(businessId);
+
+    if (!client) {
+      this.state.delete(businessId);
+      throw new Error('Sesión no encontrada');
+    }
 
     try {
-      const client = new Client({
-        authStrategy: new LocalAuth({
-          clientId: businessId,
-          dataPath: './sessions',
-        }),
-        puppeteer: {
-          headless: true,
-          args: ['--no-sandbox', '--disable-setuid-sandbox'],
-        },
-      });
+      await client.logout();
+    } catch {
+      /* ya desconectado */
+    }
+    await this._destroyClient(businessId);
+    this._setState(businessId, { status: 'disconnected', qr: null, error: null });
+    console.log(`🗑️ Sesión cerrada para ${businessId}`);
+    return { message: 'Sesión cerrada correctamente' };
+  }
 
-      // ─── Eventos ────────────────────────────────────
-      client.on('qr', async (qr) => {
+  /**
+   * Reinicia el navegador conservando la vinculación (no pide QR si sigue válida).
+   */
+  async restart(businessId) {
+    this.manualStops.add(businessId);
+    await this._destroyClient(businessId);
+    return this.initSession(businessId);
+  }
+
+  /**
+   * Olvida por completo una sesión: logout + borra la carpeta de autenticación.
+   */
+  async purge(businessId) {
+    try {
+      await this.logout(businessId);
+    } catch {
+      /* no estaba activa */
+    }
+    this.state.delete(businessId);
+    const dir = path.join(SESSIONS_DIR, `session-${businessId}`);
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  /**
+   * Al arrancar el servidor, reabre las sesiones que tienen autenticación guardada,
+   * así no hay que escanear el QR después de cada deploy/reinicio.
+   */
+  async restoreSessions() {
+    if (process.env.RESTORE_SESSIONS === 'false') return;
+
+    const businesses = await prisma.business.findMany({
+      where: { active: true },
+      select: { businessId: true },
+    });
+
+    const restorable = businesses.filter((b) =>
+      fs.existsSync(path.join(SESSIONS_DIR, `session-${b.businessId}`)),
+    );
+
+    if (restorable.length === 0) return;
+    console.log(`♻️  Restaurando ${restorable.length} sesión(es)...`);
+
+    // Secuencial y espaciado: cada sesión levanta un Chromium
+    for (const { businessId } of restorable) {
+      try {
+        await this.initSession(businessId);
+      } catch (err) {
+        console.error(`❌ No se pudo restaurar ${businessId}:`, err.message);
+      }
+      await sleep(3000);
+    }
+  }
+
+  async destroyAll() {
+    for (const businessId of this.clients.keys()) this.manualStops.add(businessId);
+    await Promise.allSettled(
+      [...this.clients.keys()].map((id) => this._destroyClient(id)),
+    );
+    this.state.clear();
+  }
+
+  // ─── Envío ──────────────────────────────────────────────
+
+  _requireClient(businessId) {
+    const client = this.clients.get(businessId);
+    if (!client) {
+      const err = new Error('Sesión no encontrada. Iniciá la sesión primero.');
+      err.code = 'SESSION_NOT_FOUND';
+      throw err;
+    }
+    if (!this.isConnected(businessId)) {
+      const err = new Error(
+        `La sesión no está conectada (estado: ${this.getSessionStatus(businessId)}). Escaneá el QR primero.`,
+      );
+      err.code = 'SESSION_NOT_CONNECTED';
+      throw err;
+    }
+    return client;
+  }
+
+  /**
+   * Convierte un destino (número o chat id) en un chat id válido de WhatsApp.
+   * Usa getNumberId() para validar que el número exista y resolver
+   * variaciones de formato (p.ej. el "9" de celulares de Argentina).
+   */
+  async resolveChatId(businessId, to) {
+    const client = this._requireClient(businessId);
+    if (isWaChatId(to)) return to;
+
+    const phone = normalizePhone(to);
+    if (!phone) {
+      const err = new Error(
+        'Número de teléfono inválido. Usá código de país + número (ej: 5491112345678).',
+      );
+      err.code = 'INVALID_NUMBER';
+      throw err;
+    }
+
+    const numberId = await client.getNumberId(phone);
+    if (!numberId) {
+      const err = new Error(`El número +${phone} no tiene una cuenta de WhatsApp.`);
+      err.code = 'NOT_ON_WHATSAPP';
+      throw err;
+    }
+    return numberId._serialized;
+  }
+
+  /**
+   * Encola una tarea de envío para respetar un intervalo mínimo entre mensajes.
+   */
+  _enqueue(businessId, task) {
+    const prev = this.sendQueues.get(businessId) || Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(async () => {
+        const last = this.lastSendAt.get(businessId) || 0;
+        const wait =
+          last + SEND_MIN_INTERVAL_MS + Math.random() * SEND_JITTER_MS - Date.now();
+        if (wait > 0) await sleep(wait);
         try {
-          const qrImage = await qrcode.toDataURL(qr);
-          this.qrCodes.set(businessId, qrImage);
-          console.log(`📲 QR generado para ${businessId}`);
-        } catch (err) {
-          console.error(
-            `❌ Error generando QR para ${businessId}:`,
-            err.message,
-          );
+          return await task();
+        } finally {
+          this.lastSendAt.set(businessId, Date.now());
         }
       });
+    this.sendQueues.set(businessId, run);
+    return run;
+  }
 
-      client.on('ready', () => {
-        console.log(`✅ WhatsApp listo para ${businessId}`);
-        this.qrCodes.delete(businessId);
-      });
+  /**
+   * Envía un mensaje de texto.
+   * @param {string} businessId
+   * @param {string} to - número (con código de país) o chat id de WhatsApp
+   * @param {string} message
+   * @param {{ source?: string, quotedMessageId?: string }} [opts]
+   */
+  async sendMessage(businessId, to, message, { source = 'api', quotedMessageId } = {}) {
+    const client = this._requireClient(businessId);
+    const chatId = await this.resolveChatId(businessId, to);
 
-      client.on('authenticated', () => {
-        console.log(`🔐 Autenticado: ${businessId}`);
-      });
+    return this._enqueue(businessId, async () => {
+      try {
+        const result = await client.sendMessage(chatId, message, {
+          ...(quotedMessageId && { quotedMessageId }),
+        });
+        const saved = await saveWaMessage(businessId, result, { source });
+        return {
+          id: result.id?.id,
+          waMessageId: result.id?._serialized,
+          to: chatId,
+          chatId: saved?.chat?.id || null,
+          messageId: saved?.message?.id || null,
+          timestamp: result.timestamp,
+        };
+      } catch (err) {
+        await recordFailedOutgoing(businessId, chatId, message, source, err.message).catch(
+          () => {},
+        );
+        throw err;
+      }
+    });
+  }
 
-      client.on('auth_failure', (msg) => {
-        console.error(`🚫 Fallo de autenticación para ${businessId}:`, msg);
-        this._cleanup(businessId);
-      });
-
-      client.on('change_state', (state) => {
-        console.log(`🔄 Estado cambiado para ${businessId}: ${state}`);
-      });
-
-      client.on('disconnected', (reason) => {
-        console.log(`❌ Desconectado ${businessId}: ${reason}`);
-        this._cleanup(businessId);
-      });
-
-      client.on('error', (err) => {
-        console.error(`💥 Error en cliente ${businessId}:`, err.message);
-      });
-
-      await client.initialize();
-      this.clients.set(businessId, client);
-
-      return { message: 'Sesión inicializada correctamente' };
-    } catch (err) {
-      console.error(
-        `❌ Error inicializando sesión ${businessId}:`,
-        err.message,
+  /**
+   * Envía usando la primera sesión conectada del usuario.
+   * @param {string[]} allowedBusinessIds
+   */
+  async sendMessageForUser(to, message, allowedBusinessIds, opts) {
+    const businessId = allowedBusinessIds.find((id) => this.isConnected(id));
+    if (!businessId) {
+      const err = new Error(
+        'No hay sesiones conectadas disponibles. Asegurate de que al menos una sesión haya escaneado el QR.',
       );
-      this.initializing.delete(businessId);
-      throw new Error(`No se pudo inicializar la sesión: ${err.message}`);
-    } finally {
-      this.initializing.delete(businessId);
+      err.code = 'NO_CONNECTED_SESSIONS';
+      throw err;
     }
+    const result = await this.sendMessage(businessId, to, message, opts);
+    return { ...result, businessId };
   }
 
   /**
-   * Obtiene el QR en base64 para una sesión.
+   * Marca un chat como leído en WhatsApp (tildes azules para el contacto).
    */
-  getQR(businessId) {
-    return this.qrCodes.get(businessId) || null;
-  }
-
-  /**
-   * Verifica si un negocio tiene sesión activa y conectada.
-   * Consulta el estado real de WhatsApp (no solo la caché en memoria).
-   */
-  async isConnected(businessId) {
+  async sendSeen(businessId, waChatId) {
     const client = this.clients.get(businessId);
-    if (!client) return false;
-
+    if (!client || !this.isConnected(businessId)) return false;
     try {
-      const state = await client.getState();
-      return state === 'CONNECTED';
+      await client.sendSeen(waChatId);
+      return true;
     } catch {
       return false;
     }
   }
 
   /**
-   * Devuelve el estado detallado de una sesión.
-   * Consulta el estado real de la conexión WebSocket.
+   * Importa el historial reciente de un chat desde WhatsApp a la DB.
    */
-  async getSessionStatus(businessId) {
-    if (this.initializing.has(businessId)) {
-      return 'initializing';
+  async syncChatHistory(businessId, waChatId, limit = 50) {
+    const client = this._requireClient(businessId);
+    const chat = await client.getChatById(waChatId);
+    const messages = await chat.fetchMessages({ limit });
+    let imported = 0;
+    for (const msg of messages) {
+      const res = await saveWaMessage(businessId, msg).catch(() => null);
+      if (res?.created) imported++;
     }
-
-    const client = this.clients.get(businessId);
-
-    if (!client) return 'not_found';
-
-    let state = null;
-    try {
-      state = await client.getState();
-    } catch {
-      // Ignorar errores temporales al obtener estado (ej: browser loading)
-    }
-
-    if (state === 'CONNECTED') return 'connected';
-    if (state === 'OPENING') return 'connecting';
-
-    // Si tenemos un QR en memoria, siempre primará el estado waiting_qr
-    if (this.qrCodes.has(businessId)) {
-      return 'waiting_qr';
-    }
-
-    if (state === 'PAIRING') return 'waiting_qr';
-
-    // Si no hay info aún y no hay QR, seguimos inicializando
-    if (client.info === undefined && !state) {
-      return 'initializing';
-    }
-
-    return state?.toLowerCase() || 'disconnected';
+    return { imported, fetched: messages.length };
   }
 
   /**
-   * Obtiene la lista de contactos de WhatsApp.
-   * Solo funciona cuando el estado es CONNECTED.
-   * @param {string} businessId
-   * @param {string} [search] - Filtro por nombre o número
-   * @param {number} [limit=50] - Máximo de resultados
+   * Importa los chats más recientes (con su último mensaje) desde WhatsApp.
+   * Útil la primera vez que se conecta una sesión, para no arrancar con el inbox vacío.
    */
+  async syncRecentChats(businessId, { chats: maxChats = 30, messagesPerChat = 20 } = {}) {
+    const client = this._requireClient(businessId);
+    const chats = (await client.getChats())
+      .filter((c) => !c.isGroup || c.unreadCount > 0)
+      .slice(0, maxChats);
+
+    let imported = 0;
+    for (const chat of chats) {
+      try {
+        const messages = await chat.fetchMessages({ limit: messagesPerChat });
+        for (const msg of messages) {
+          const res = await saveWaMessage(businessId, msg).catch(() => null);
+          if (res?.created) imported++;
+        }
+      } catch {
+        /* chat sin historial accesible */
+      }
+    }
+    return { chats: chats.length, imported };
+  }
+
+  // ─── Información ────────────────────────────────────────
+
   async getContacts(businessId, search = '', limit = 50) {
     const client = this.clients.get(businessId);
-    if (!client) return null;
-
-    try {
-      const state = await client.getState();
-      if (state !== 'CONNECTED') return null;
-    } catch {
-      return null;
-    }
+    if (!client || !this.isConnected(businessId)) return null;
 
     const allContacts = await client.getContacts();
 
-    // Filtrar: solo contactos reales @c.us (excluir @lid, groups, broadcast)
+    // Solo contactos reales @c.us (excluir @lid, grupos, broadcast)
     let contacts = allContacts.filter(
       (c) =>
-        !c.isGroup &&
-        c.id.server === 'c.us' &&
-        c.id.user &&
-        /^\d{7,15}$/.test(c.id.user),
+        !c.isGroup && c.id.server === 'c.us' && c.id.user && /^\d{7,15}$/.test(c.id.user),
     );
 
-    // Deduplicar por número (seguridad extra por si hay varios @c.us con mismo número)
+    // Deduplicar por número, priorizando el registro más completo
+    const score = (x) => (x.name ? 4 : 0) + (x.pushname ? 2 : 0) + (x.isMyContact ? 1 : 0);
     const seen = new Map();
     for (const c of contacts) {
-      const key = c.id.user;
-      const existing = seen.get(key);
-      if (!existing) {
-        seen.set(key, c);
-      } else {
-        const score = (x) =>
-          (x.name ? 4 : 0) + (x.pushname ? 2 : 0) + (x.isMyContact ? 1 : 0);
-        if (score(c) > score(existing)) {
-          seen.set(key, c);
-        }
-      }
+      const existing = seen.get(c.id.user);
+      if (!existing || score(c) > score(existing)) seen.set(c.id.user, c);
     }
     contacts = [...seen.values()];
 
-    // Aplicar búsqueda
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       contacts = contacts.filter(
@@ -218,16 +512,13 @@ class WhatsAppManager {
       );
     }
 
-    // Ordenar: primero los de agenda, luego alfabéticamente
     contacts.sort((a, b) => {
-      if (a.isMyContact && !b.isMyContact) return -1;
-      if (!a.isMyContact && b.isMyContact) return 1;
+      if (a.isMyContact !== b.isMyContact) return a.isMyContact ? -1 : 1;
       const nameA = (a.name || a.pushname || a.id.user).toLowerCase();
       const nameB = (b.name || b.pushname || b.id.user).toLowerCase();
       return nameA.localeCompare(nameB);
     });
 
-    // limit=0 significa traer todos
     const sliced = limit > 0 ? contacts.slice(0, limit) : contacts;
 
     return {
@@ -244,248 +535,41 @@ class WhatsAppManager {
     };
   }
 
-  /**
-   * Devuelve información del número de WhatsApp conectado (nombre, teléfono, plataforma, foto).
-   * Solo funciona cuando el estado es CONNECTED.
-   * @param {string} businessId
-   */
   async getProfileInfo(businessId) {
     const client = this.clients.get(businessId);
-
-    if (!client) {
-      return null;
-    }
-
-    try {
-      const state = await client.getState();
-      if (state !== 'CONNECTED') return null;
-    } catch {
-      return null;
-    }
+    if (!client || !this.isConnected(businessId)) return null;
 
     const info = client.info;
     if (!info) return null;
 
-    const phone = info.wid?.user || null;
-    const name = info.pushname || null;
-    const platform = info.platform || null;
-
-    // Intentar obtener foto de perfil (puede fallar)
     let profilePicUrl = null;
     try {
       if (info.wid?._serialized) {
         profilePicUrl = await Promise.race([
           client.getProfilePicUrl(info.wid._serialized),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('timeout')), 3000),
-          ),
+          sleep(3000).then(() => null),
         ]);
       }
     } catch {
-      // Sin foto de perfil — continuar
+      /* sin foto */
     }
-
-    return { phone, name, platform, profilePicUrl };
-  }
-
-  /**
-   * Envía un mensaje de texto a un número.
-   * @param {string} businessId - ID del negocio
-   * @param {string} to - Número de teléfono (con código de país, sin +)
-   * @param {string} message - Texto del mensaje
-   */
-  async sendMessage(businessId, to, message) {
-    const client = this.clients.get(businessId);
-
-    if (!client) {
-      throw new Error('Sesión no encontrada. Inicia una sesión primero.');
-    }
-
-    try {
-      const state = await client.getState();
-      if (state !== 'CONNECTED') {
-        throw new Error(
-          `El cliente no está conectado (estado: ${state}). Escanea el QR primero.`,
-        );
-      }
-    } catch (err) {
-      if (err.message.includes('no está conectado')) throw err;
-      throw new Error('El cliente aún no está listo. Escanea el QR primero.');
-    }
-
-    // Limpiar el número: quitar +, espacios, guiones
-    const cleaned = to.replaceAll(/[\s+\-()]/g, '');
-
-    if (!/^\d{10,15}$/.test(cleaned)) {
-      throw new Error(
-        'Número de teléfono inválido. Usa código de país + número (ej: 5491112345678)',
-      );
-    }
-
-    const chatId = `${cleaned}@c.us`;
-    const result = await client.sendMessage(chatId, message);
 
     return {
-      id: result.id?.id,
-      to: chatId,
-      timestamp: result.timestamp,
+      phone: info.wid?.user || null,
+      name: info.pushname || null,
+      platform: info.platform || null,
+      profilePicUrl: profilePicUrl || null,
     };
   }
 
-  /**
-   * Envía un mensaje usando cualquier sesión conectada disponible.
-   * Útil cuando no interesa qué businessId envía el mensaje.
-   * @param {string} to - Número de teléfono (con código de país, sin +)
-   * @param {string} message - Texto del mensaje
-   * @deprecated Usar sendMessageForUser() para respetar la propiedad de sesiones.
-   */
-  async sendMessageAny(to, message) {
-    return this.sendMessageForUser(to, message, null);
-  }
-
-  /**
-   * Envía un mensaje usando cualquier sesión conectada que pertenezca al usuario.
-   * Solo considera las sesiones cuyos businessIds están en allowedBusinessIds.
-   * @param {string} to - Número de teléfono (con código de país, sin +)
-   * @param {string} message - Texto del mensaje
-   * @param {string[]|null} allowedBusinessIds - Lista de businessIds permitidos (null = todos)
-   */
-  async sendMessageForUser(to, message, allowedBusinessIds) {
-    if (this.clients.size === 0) {
-      throw new Error(
-        'No hay sesiones registradas. Inicia al menos una sesión primero.',
-      );
-    }
-
-    // Buscar la primera sesión en estado CONNECTED dentro de las permitidas
-    for (const [businessId, client] of this.clients) {
-      // Si hay filtro, solo considerar las sesiones permitidas
-      if (allowedBusinessIds && !allowedBusinessIds.includes(businessId)) {
-        continue;
-      }
-
-      try {
-        const state = await client.getState();
-        if (state === 'CONNECTED') {
-          console.log(
-            `📤 Enviando mensaje a través de la sesión: ${businessId}`,
-          );
-          return await this.sendMessage(businessId, to, message);
-        }
-      } catch {
-        // Este cliente no está disponible, continuar con el siguiente
-      }
-    }
-
-    throw new Error(
-      'No hay sesiones conectadas disponibles. Asegúrate de que al menos una de tus sesiones haya escaneado el QR.',
-    );
-  }
-
-  /**
-   * Lista todos los negocios con sesión activa.
-   */
-  async listSessions() {
-    const sessions = [];
-    for (const [businessId] of this.clients) {
-      const status = await this.getSessionStatus(businessId);
-      sessions.push({
+  listSessionsForUser(allowedBusinessIds) {
+    return allowedBusinessIds
+      .filter((id) => this.state.has(id))
+      .map((businessId) => ({
         businessId,
-        status,
-        hasQR: this.qrCodes.has(businessId),
-      });
-    }
-    return sessions;
-  }
-
-  /**
-   * Lista solo las sesiones cuyos businessIds pertenecen al usuario.
-   * @param {string[]} allowedBusinessIds - Lista de businessIds del usuario
-   */
-  async listSessionsForUser(allowedBusinessIds) {
-    const sessions = [];
-    for (const [businessId] of this.clients) {
-      if (!allowedBusinessIds.includes(businessId)) continue;
-
-      const status = await this.getSessionStatus(businessId);
-      sessions.push({
-        businessId,
-        status,
-        hasQR: this.qrCodes.has(businessId),
-      });
-    }
-    return sessions;
-  }
-
-  /**
-   * Cierra y destruye la sesión de un negocio.
-   */
-  async logout(businessId) {
-    const client = this.clients.get(businessId);
-
-    if (!client) {
-      throw new Error('Sesión no encontrada');
-    }
-
-    try {
-      await client.logout();
-    } catch {
-      // Si ya está desconectado, ignorar
-    }
-
-    try {
-      await client.destroy();
-    } catch {
-      // Ignorar errores al destruir
-    }
-
-    this._cleanup(businessId);
-    console.log(`🗑️ Sesión cerrada para ${businessId}`);
-
-    return { message: 'Sesión cerrada correctamente' };
-  }
-
-  /**
-   * Reinicia una sesión (logout + init).
-   */
-  async restart(businessId) {
-    try {
-      await this.logout(businessId);
-    } catch {
-      // Si no existía, continuar
-    }
-
-    return await this.initSession(businessId);
-  }
-
-  /**
-   * Destruye todas las sesiones (para graceful shutdown).
-   */
-  async destroyAll() {
-    const promises = [];
-
-    for (const [businessId, client] of this.clients) {
-      console.log(`🔄 Cerrando sesión ${businessId}...`);
-      promises.push(
-        client.destroy().catch((err) => {
-          console.error(`Error cerrando ${businessId}:`, err.message);
-        }),
-      );
-    }
-
-    await Promise.allSettled(promises);
-    this.clients.clear();
-    this.qrCodes.clear();
-    this.initializing.clear();
-  }
-
-  /**
-   * Limpieza interna de maps al desconectar/fallar.
-   */
-  _cleanup(businessId) {
-    this.clients.delete(businessId);
-    this.qrCodes.delete(businessId);
-    this.initializing.delete(businessId);
+        status: this.getSessionStatus(businessId),
+        hasQR: !!this.getQR(businessId),
+      }));
   }
 }
 

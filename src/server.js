@@ -11,6 +11,15 @@ import prisma from './lib/prisma.js';
 import authClerk from './middleware/authClerk.js';
 import authApiKey from './middleware/authApiKey.js';
 import authApiKeyOrClerk from './middleware/authApiKeyOrClerk.js';
+import chatRoutes from './routes/chatRoutes.js';
+import templateRoutes from './routes/templateRoutes.js';
+import automationRoutes from './routes/automationRoutes.js';
+import scheduleRoutes from './routes/scheduleRoutes.js';
+import statsRoutes from './routes/statsRoutes.js';
+import auditRoutes from './routes/auditRoutes.js';
+import eventRoutes from './routes/eventRoutes.js';
+import { startAutomationEngine } from './services/automationEngine.js';
+import { startScheduler, stopScheduler } from './services/scheduler.js';
 
 dotenv.config();
 
@@ -27,7 +36,7 @@ const allowedOrigins = process.env.ALLOWED_ORIGINS
 app.use(
   cors({
     origin: allowedOrigins.includes('*') ? true : allowedOrigins,
-    methods: ['GET', 'POST', 'DELETE'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key'],
   }),
 );
@@ -36,7 +45,7 @@ app.use(
 app.use(
   rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutos
-    max: process.env.NODE_ENV === 'production' ? 1000 : 10000, // 1000 en dev, 100 en prod
+    max: process.env.NODE_ENV === 'production' ? 1000 : 10000,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Demasiadas solicitudes, intenta más tarde' },
@@ -60,6 +69,13 @@ app.use('/api/v1/api-keys', authClerk, apiKeyRoutes);
 
 // Rutas protegidas por API Key O Clerk JWT (dashboard + integraciones externas)
 app.use('/api/v1/whatsapp', authApiKeyOrClerk, whatsappRoutes);
+app.use('/api/v1/chats', authApiKeyOrClerk, chatRoutes);
+app.use('/api/v1/templates', authApiKeyOrClerk, templateRoutes);
+app.use('/api/v1/automations', authApiKeyOrClerk, automationRoutes);
+app.use('/api/v1/scheduled', authApiKeyOrClerk, scheduleRoutes);
+app.use('/api/v1/stats', authApiKeyOrClerk, statsRoutes);
+app.use('/api/v1/audit-logs', authApiKeyOrClerk, auditRoutes);
+app.use('/api/v1/events', authApiKeyOrClerk, eventRoutes);
 
 // Mantener ruta legacy por compatibilidad (solo API Key)
 app.use('/whatsapp', authApiKey, whatsappRoutes);
@@ -86,17 +102,27 @@ const PORT = process.env.PORT || 3001;
 const server = app.listen(PORT, () => {
   console.log(`🚀 WhatsApp Service running on port ${PORT}`);
   console.log(`📋 Health check: http://localhost:${PORT}/health`);
+
+  startAutomationEngine();
+  startScheduler();
+  // Reabrir sesiones con autenticación guardada (no bloquea el arranque)
+  whatsappManager
+    .restoreSessions()
+    .catch((err) => console.error('❌ Error restaurando sesiones:', err.message));
 });
 
 // ─── Graceful shutdown ───────────────────────────────────
 const shutdown = async (signal) => {
   console.log(`\n🛑 ${signal} recibido. Cerrando sesiones...`);
+  stopScheduler();
   await whatsappManager.destroyAll();
   await prisma.$disconnect();
   server.close(() => {
     console.log('👋 Servidor cerrado correctamente');
     process.exit(0);
   });
+  // Cerrar conexiones abiertas (SSE) para que close() no quede esperando
+  server.closeAllConnections();
 };
 
 process.on('SIGINT', () => shutdown('SIGINT'));

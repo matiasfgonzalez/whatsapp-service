@@ -24,6 +24,7 @@ model User {
   apiKey     ApiKey?
   businesses Business[]
   auditLogs  AuditLog[]
+  templates  Template[]
 
   @@map("users")
 }
@@ -33,23 +34,155 @@ model Business {
   id         String   @id @default(uuid())
   businessId String   @unique @map("business_id") // ID humano usado en las rutas (e.g. "mi-negocio")
   userId     String   @map("user_id")
-  name       String?  // Nombre descriptivo opcional
+  name       String? // Nombre descriptivo opcional
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
   active     Boolean  @default(true)
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Número conectado (se completa al quedar "ready")
+  phone         String?   @map("phone")
+  lastConnected DateTime? @map("last_connected")
+
+  // Automatización: switch general de la sesión
+  automationsEnabled Boolean @default(true) @map("automations_enabled")
+
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chats             Chat[]
+  messages          Message[]
+  autoReplyRules    AutoReplyRule[]
+  scheduledMessages ScheduledMessage[]
 
   @@index([userId])
   @@map("businesses")
 }
 
+// ─── Conversación (1 por contacto/grupo por sesión) ──────
+model Chat {
+  id              String    @id @default(uuid())
+  businessId      String    @map("business_id") // FK → businesses.id (uuid interno)
+  waChatId        String    @map("wa_chat_id") // e.g. "5491112345678@c.us" | "123@lid" | "xxx@g.us"
+  name            String?
+  phone           String? // número real si se conoce
+  isGroup         Boolean   @default(false) @map("is_group")
+  unreadCount     Int       @default(0) @map("unread_count")
+  lastMessageAt   DateTime? @map("last_message_at")
+  lastMessage     String?   @map("last_message") // preview
+  archived        Boolean   @default(false)
+  // Cuándo se envió la última respuesta automática (cooldown anti-spam)
+  lastAutoReplyAt DateTime? @map("last_auto_reply_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@unique([businessId, waChatId])
+  @@index([businessId, lastMessageAt])
+  @@map("chats")
+}
+
+// ─── Mensaje (entrante o saliente) ───────────────────────
+model Message {
+  id          String   @id @default(uuid())
+  businessId  String   @map("business_id")
+  chatId      String   @map("chat_id")
+  waMessageId String?  @map("wa_message_id") // id serializado de WhatsApp (dedupe)
+  direction   String // "in" | "out"
+  body        String
+  type        String   @default("chat") // chat | image | audio | video | document | sticker | ...
+  hasMedia    Boolean  @default(false) @map("has_media")
+  // pending | sent | delivered | read | failed | received
+  status      String   @default("pending")
+  error       String?
+  // Origen del mensaje saliente: dashboard | api | automation | schedule | phone
+  source      String?
+  author      String? // en grupos: quién lo envió
+  timestamp   DateTime @default(now())
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  chat     Chat     @relation(fields: [chatId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, waMessageId])
+  @@index([chatId, timestamp])
+  @@index([businessId, timestamp])
+  @@map("messages")
+}
+
+// ─── Plantillas de mensaje (por usuario) ─────────────────
+model Template {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  name      String
+  body      String
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("templates")
+}
+
+// ─── Regla de respuesta automática ───────────────────────
+model AutoReplyRule {
+  id              String    @id @default(uuid())
+  businessId      String    @map("business_id")
+  name            String
+  active          Boolean   @default(true)
+  // any | contains | exact | starts_with | regex | first_message
+  matchType       String    @map("match_type")
+  keywords        String[]  @default([]) // para contains/exact/starts_with (cualquiera coincide)
+  pattern         String? // para regex
+  response        String // admite variables {{nombre}} {{telefono}}
+  // Horario: always | inside | outside (respecto a businessHours)
+  schedule        String    @default("always")
+  // { "days": [1,2,3,4,5], "from": "09:00", "to": "18:00", "tz": "America/Argentina/Buenos_Aires" }
+  businessHours   Json?     @map("business_hours")
+  // Minutos mínimos entre respuestas automáticas al mismo chat
+  cooldownMinutes Int       @default(60) @map("cooldown_minutes")
+  ignoreGroups    Boolean   @default(true) @map("ignore_groups")
+  priority        Int       @default(0) // menor = se evalúa primero
+  timesTriggered  Int       @default(0) @map("times_triggered")
+  lastTriggeredAt DateTime? @map("last_triggered_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, active])
+  @@map("auto_reply_rules")
+}
+
+// ─── Mensaje programado ──────────────────────────────────
+model ScheduledMessage {
+  id         String    @id @default(uuid())
+  businessId String    @map("business_id")
+  to         String // número o waChatId
+  body       String
+  sendAt     DateTime  @map("send_at")
+  // pending | processing | sent | failed | cancelled
+  status     String    @default("pending")
+  error      String?
+  attempts   Int       @default(0)
+  sentAt     DateTime? @map("sent_at")
+  createdBy  String    @map("created_by") // users.id
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([status, sendAt])
+  @@index([businessId])
+  @@map("scheduled_messages")
+}
+
 // ─── Modelo de API Key ───────────────────────────────────
 model ApiKey {
   id           String    @id @default(uuid())
-  keyHash      String    @unique @map("key_hash")      // SHA-256 hash para auth
-  keyHint      String    @map("key_hint")              // Últimos 8 chars para display (e.g. "...a1b2c3d4")
-  keyEncrypted String?   @map("key_encrypted")         // AES-256-GCM encrypted key (recoverable for user display)
+  keyHash      String    @unique @map("key_hash") // SHA-256 hash para auth
+  keyHint      String    @map("key_hint") // Últimos 8 chars para display (e.g. "...a1b2c3d4")
+  keyEncrypted String?   @map("key_encrypted") // AES-256-GCM encrypted key (recoverable for user display)
   userId       String    @unique @map("user_id")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
@@ -66,11 +199,11 @@ model ApiKey {
 model AuditLog {
   id        String   @id @default(uuid())
   userId    String   @map("user_id")
-  action    String   // e.g. "api_key.created", "session.init", "message.sent"
-  resource  String?  // e.g. businessId, apiKeyId
+  action    String // e.g. "api_key.created", "session.init", "message.sent"
+  resource  String? // e.g. businessId, apiKeyId
   ip        String?
   userAgent String?  @map("user_agent")
-  metadata  Json?    // datos adicionales flexibles
+  metadata  Json? // datos adicionales flexibles
   createdAt DateTime @default(now()) @map("created_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

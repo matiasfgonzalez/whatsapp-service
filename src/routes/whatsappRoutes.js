@@ -1,80 +1,91 @@
 import express from 'express';
+import { z } from 'zod';
+import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
-import { logAudit, getRequestIp } from '../lib/auditLog.js';
 import {
-  verifyOwnership,
   claimBusiness,
   getUserBusinessIds,
   getUserBusinesses,
   deactivateBusiness,
 } from '../lib/businessOwnership.js';
+import { invalidateBusinessCache } from '../services/messageStore.js';
+import {
+  BUSINESS_ID_REGEX,
+  validateBusinessId,
+  requireOwnership,
+  sendManagerError,
+  sendValidationError,
+  requestSource,
+  audit,
+} from '../lib/routeHelpers.js';
 
 const router = express.Router();
 
-// ─── Validador de businessId ─────────────────────────────
-const validateBusinessId = (businessId) => {
-  if (!businessId || typeof businessId !== 'string') return false;
-  // Solo alfanumérico, guiones y guiones bajos, 3-50 caracteres
-  return /^[a-zA-Z0-9_-]{3,50}$/.test(businessId.trim());
-};
+const sendSchema = z.object({
+  businessId: z.string().trim().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
+  to: z.string().trim().min(1, 'Campo "to" es obligatorio'),
+  message: z
+    .string()
+    .trim()
+    .min(1, 'Campo "message" es obligatorio')
+    .max(4096, 'El mensaje no puede superar 4096 caracteres'),
+});
+
+const sendAnySchema = sendSchema.omit({ businessId: true });
 
 /**
- * Helper: verifica propiedad de un businessId existente.
- * Retorna el business si es válido, o envía un error HTTP y retorna null.
+ * Middleware: valida :businessId y verifica que sea del usuario.
+ * Deja el registro en req.business.
  */
-const requireOwnership = async (businessId, userId, res) => {
-  const ownership = await verifyOwnership(businessId, userId);
-
-  if (ownership === null) {
-    res.status(404).json({
-      error: `No tienes un negocio registrado con businessId "${businessId}". Usa POST /init para crearlo.`,
-    });
-    return null;
+const ownsParam = async (req, res, next) => {
+  const { businessId } = req.params;
+  if (!validateBusinessId(businessId)) {
+    return res.status(400).json({ error: 'businessId inválido' });
   }
-
-  if (ownership.forbidden) {
-    res.status(403).json({
-      error:
-        'No tienes permiso para operar esta sesión. El businessId pertenece a otro usuario.',
-    });
-    return null;
-  }
-
-  if (ownership.inactive) {
-    res.status(403).json({
-      error: 'Este negocio está desactivado.',
-    });
-    return null;
-  }
-
-  return ownership;
+  const business = await requireOwnership(businessId, req.user.id, res);
+  if (!business) return;
+  req.business = business;
+  next();
 };
 
 /**
- * POST /init — Iniciar sesión de WhatsApp
- * Body: { "businessId": "mi-negocio", "name": "Mi Negocio (opcional)" }
- *
- * Si el businessId no existe, se registra como propiedad del usuario autenticado.
- * Si ya existe y pertenece a otro usuario, se rechaza con 403.
+ * Igual que ownsParam pero toma businessId del body.
+ */
+const ownsBody = async (req, res, next) => {
+  const businessId = req.body?.businessId?.trim?.();
+  if (!validateBusinessId(businessId)) {
+    return res.status(400).json({ error: 'businessId inválido' });
+  }
+  const business = await requireOwnership(businessId, req.user.id, res);
+  if (!business) return;
+  req.business = business;
+  next();
+};
+
+/**
+ * POST /init — Crear (si no existe) e iniciar una sesión de WhatsApp.
+ * Body: { businessId, name? }
+ * Responde de inmediato; el QR y el estado llegan por /events o /status.
  */
 router.post('/init', async (req, res) => {
   const { businessId, name } = req.body || {};
 
   if (!validateBusinessId(businessId)) {
     return res.status(400).json({
-      error: 'businessId es obligatorio (alfanumérico, 3-50 caracteres)',
+      error: 'businessId es obligatorio (letras, números, - y _, 3-50 caracteres)',
     });
   }
 
   const trimmedId = businessId.trim();
 
-  // Registrar propiedad del businessId (o verificar que ya es del usuario)
   try {
-    await claimBusiness(trimmedId, req.user.id, name || null);
+    await claimBusiness(trimmedId, req.user.id, name?.trim() || null);
+    invalidateBusinessCache(trimmedId);
   } catch (err) {
     if (err.message === 'BUSINESS_TAKEN') {
-      return res.status(403).json({
-        error: 'Este businessId ya está registrado por otro usuario.',
+      return res.status(409).json({
+        error: 'Ese identificador ya está en uso. Elegí otro.',
+        code: 'BUSINESS_TAKEN',
       });
     }
     console.error('❌ Error al registrar business:', err);
@@ -83,52 +94,30 @@ router.post('/init', async (req, res) => {
 
   try {
     const result = await whatsappManager.initSession(trimmedId);
-
-    await logAudit({
-      userId: req.user.id,
-      action: 'session.init',
-      resource: trimmedId,
-      ip: getRequestIp(req),
-      userAgent: req.headers['user-agent'],
-    });
-
-    res.json(result);
+    await audit(req, 'session.init', trimmedId);
+    res.json({ ...result, businessId: trimmedId });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendManagerError(res, err);
   }
 });
 
 /**
- * GET /qr/:businessId — Obtener código QR en base64
- * Solo accesible si el businessId pertenece al usuario autenticado.
+ * GET /qr/:businessId — QR en base64 (data URL)
  */
-router.get('/qr/:businessId', async (req, res) => {
+router.get('/qr/:businessId', ownsParam, (req, res) => {
   const { businessId } = req.params;
-
-  if (!validateBusinessId(businessId)) {
-    return res.status(400).json({ error: 'businessId inválido' });
-  }
-
-  // Verificar propiedad
-  const ownership = await requireOwnership(businessId, req.user.id, res);
-  if (!ownership) return;
-
   const qr = whatsappManager.getQR(businessId);
 
   if (!qr) {
-    const status = await whatsappManager.getSessionStatus(businessId);
-
-    let hint = 'Espera un momento, el QR se está generando';
-    if (status === 'connected') {
-      hint = 'La sesión ya está conectada, no necesita QR';
-    } else if (status === 'not_found') {
-      hint = 'No hay sesión activa. Usa POST /init primero';
-    }
-
+    const status = whatsappManager.getSessionStatus(businessId);
+    const hints = {
+      connected: 'La sesión ya está conectada, no necesita QR',
+      not_found: 'No hay sesión activa. Usá POST /init primero',
+    };
     return res.status(404).json({
       error: 'QR no disponible',
       sessionStatus: status,
-      hint,
+      hint: hints[status] || 'Esperá un momento, el QR se está generando',
     });
   }
 
@@ -136,255 +125,143 @@ router.get('/qr/:businessId', async (req, res) => {
 });
 
 /**
- * POST /send — Enviar mensaje de texto
- * Body: { "businessId": "mi-negocio", "to": "5491112345678", "message": "Hola!" }
- * Solo accesible si el businessId pertenece al usuario autenticado.
+ * POST /send — Enviar mensaje de texto desde una sesión específica
+ * Body: { businessId, to, message }
  */
-router.post('/send', async (req, res) => {
-  const { businessId, to, message } = req.body || {};
-
-  if (!validateBusinessId(businessId)) {
-    return res.status(400).json({ error: 'businessId inválido' });
-  }
-
-  // Verificar propiedad
-  const ownership = await requireOwnership(businessId.trim(), req.user.id, res);
-  if (!ownership) return;
-
-  if (!to || typeof to !== 'string') {
-    return res.status(400).json({ error: 'Campo "to" es obligatorio' });
-  }
-
-  if (!message || typeof message !== 'string' || message.trim().length === 0) {
-    return res.status(400).json({ error: 'Campo "message" es obligatorio' });
-  }
-
-  if (message.length > 4096) {
-    return res
-      .status(400)
-      .json({ error: 'El mensaje no puede superar 4096 caracteres' });
-  }
+router.post('/send', ownsBody, async (req, res) => {
+  const parsed = sendSchema.safeParse(req.body);
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+  const { businessId, to, message } = parsed.data;
 
   try {
-    const response = await whatsappManager.sendMessage(
-      businessId.trim(),
-      to.trim(),
-      message.trim(),
-    );
-
-    await logAudit({
-      userId: req.user.id,
-      action: 'message.send',
-      resource: businessId.trim(),
-      ip: getRequestIp(req),
-      userAgent: req.headers['user-agent'],
-      metadata: { to: to.trim() },
+    const data = await whatsappManager.sendMessage(businessId, to, message, {
+      source: requestSource(req),
     });
-
-    res.json({ success: true, data: response });
+    await audit(req, 'message.send', businessId, { to });
+    res.json({ success: true, data });
   } catch (err) {
-    const status = err.message.includes('no encontrada') ? 404 : 400;
-    res.status(status).json({ error: err.message });
+    sendManagerError(res, err);
   }
 });
 
 /**
- * POST /send-message — Enviar mensaje usando cualquier sesión conectada DEL USUARIO
- * No requiere especificar businessId; el sistema elige una sesión disponible
- * que pertenezca al usuario autenticado (nunca usa sesiones de otros).
- * Body: { "to": "5491112345678", "message": "Hola!" }
+ * POST /send-message — Enviar usando cualquier sesión conectada DEL USUARIO
+ * Body: { to, message }
  */
 router.post('/send-message', async (req, res) => {
-  const { to, message } = req.body || {};
-
-  if (!to || typeof to !== 'string') {
-    return res.status(400).json({ error: 'Campo "to" es obligatorio' });
-  }
-
-  if (!message || typeof message !== 'string' || message.trim().length === 0) {
-    return res.status(400).json({ error: 'Campo "message" es obligatorio' });
-  }
-
-  if (message.length > 4096) {
-    return res
-      .status(400)
-      .json({ error: 'El mensaje no puede superar 4096 caracteres' });
-  }
+  const parsed = sendAnySchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+  const { to, message } = parsed.data;
 
   try {
-    // Solo usar sesiones que pertenezcan a este usuario
     const userBusinessIds = await getUserBusinessIds(req.user.id);
-
     if (userBusinessIds.length === 0) {
-      return res.status(503).json({
-        error:
-          'No tienes negocios registrados. Usa POST /init para crear una sesión primero.',
+      return res.status(409).json({
+        error: 'No tenés sesiones registradas. Creá una sesión primero.',
+        code: 'NO_SESSIONS',
       });
     }
 
-    const response = await whatsappManager.sendMessageForUser(
-      to.trim(),
-      message.trim(),
-      userBusinessIds,
-    );
-
-    await logAudit({
-      userId: req.user.id,
-      action: 'message.send_any',
-      resource: null,
-      ip: getRequestIp(req),
-      userAgent: req.headers['user-agent'],
-      metadata: { to: to.trim() },
+    const data = await whatsappManager.sendMessageForUser(to, message, userBusinessIds, {
+      source: requestSource(req),
     });
-
-    res.json({ success: true, data: response });
+    await audit(req, 'message.send_any', data.businessId, { to });
+    res.json({ success: true, data });
   } catch (err) {
-    const status = err.message.includes('No hay sesiones') ? 503 : 400;
-    res.status(status).json({ error: err.message });
+    sendManagerError(res, err);
   }
 });
 
 /**
  * GET /status/:businessId — Estado de conexión de una sesión
- * Solo accesible si el businessId pertenece al usuario autenticado.
  */
-router.get('/status/:businessId', async (req, res) => {
+router.get('/status/:businessId', ownsParam, (req, res) => {
   const { businessId } = req.params;
-
-  if (!validateBusinessId(businessId)) {
-    return res.status(400).json({ error: 'businessId inválido' });
-  }
-
-  // Verificar propiedad
-  const ownership = await requireOwnership(businessId, req.user.id, res);
-  if (!ownership) return;
-
-  try {
-    const connected = await whatsappManager.isConnected(businessId);
-    const status = await whatsappManager.getSessionStatus(businessId);
-
-    res.json({
-      businessId,
-      connected,
-      status,
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+  const status = whatsappManager.getSessionStatus(businessId);
+  res.json({
+    businessId,
+    connected: status === 'connected',
+    status,
+    hasQR: !!whatsappManager.getQR(businessId),
+    error: whatsappManager.getSessionError(businessId),
+  });
 });
 
 /**
- * GET /profile/:businessId — Info del número de WhatsApp conectado
- * Devuelve nombre (pushname), teléfono, plataforma y foto de perfil.
- * Solo disponible cuando la sesión está en estado CONNECTED.
+ * GET /profile/:businessId — Info del número conectado
  */
-router.get('/profile/:businessId', async (req, res) => {
-  const { businessId } = req.params;
-
-  if (!validateBusinessId(businessId)) {
-    return res.status(400).json({ error: 'businessId inválido' });
-  }
-
-  const ownership = await requireOwnership(businessId, req.user.id, res);
-  if (!ownership) return;
-
+router.get('/profile/:businessId', ownsParam, async (req, res) => {
   try {
-    const profile = await whatsappManager.getProfileInfo(businessId);
-
+    const profile = await whatsappManager.getProfileInfo(req.params.businessId);
     if (!profile) {
-      return res.status(404).json({
+      return res.status(409).json({
         error: 'Perfil no disponible. La sesión no está conectada.',
+        code: 'SESSION_NOT_CONNECTED',
       });
     }
-
     res.json(profile);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendManagerError(res, err);
   }
 });
 
 /**
- * GET /contacts/:businessId — Lista de contactos de WhatsApp
- * Query params:
- *   search  — filtro por nombre o número (opcional)
- *   limit   — máximo de resultados, default 50, max 200
- *
- * Solo funciona cuando la sesión está en estado CONNECTED.
- * Advertencia: getContacts() puede tardar varios segundos en cuentas con muchos contactos.
+ * GET /contacts/:businessId?search=&limit= — Contactos de WhatsApp (limit=0 → todos)
  */
-router.get('/contacts/:businessId', async (req, res) => {
-  const { businessId } = req.params;
-
-  if (!validateBusinessId(businessId)) {
-    return res.status(400).json({ error: 'businessId inválido' });
-  }
-
-  const ownership = await requireOwnership(businessId, req.user.id, res);
-  if (!ownership) return;
-
+router.get('/contacts/:businessId', ownsParam, async (req, res) => {
   const search = typeof req.query.search === 'string' ? req.query.search : '';
   const rawLimit = parseInt(req.query.limit, 10);
-  // limit=0 → traer todos; por defecto 50, máximo 10000
-  const limit = Number.isFinite(rawLimit)
-    ? Math.min(Math.max(rawLimit, 0), 10000)
-    : 50;
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 0), 10000) : 50;
 
   try {
-    const result = await whatsappManager.getContacts(businessId, search, limit);
-
+    const result = await whatsappManager.getContacts(req.params.businessId, search, limit);
     if (!result) {
-      return res.status(404).json({
+      return res.status(409).json({
         error: 'Contactos no disponibles. La sesión no está conectada.',
+        code: 'SESSION_NOT_CONNECTED',
       });
     }
-
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendManagerError(res, err);
   }
 });
 
 /**
- * GET /sessions — Listar sesiones activas DEL USUARIO
- * Solo retorna las sesiones que pertenecen al usuario autenticado.
+ * POST /sync/:businessId — Importa chats y mensajes recientes desde WhatsApp.
+ */
+router.post('/sync/:businessId', ownsParam, async (req, res) => {
+  try {
+    const result = await whatsappManager.syncRecentChats(req.params.businessId);
+    await audit(req, 'session.sync', req.params.businessId, result);
+    res.json(result);
+  } catch (err) {
+    sendManagerError(res, err);
+  }
+});
+
+/**
+ * GET /sessions — Sesiones activas en memoria del usuario
  */
 router.get('/sessions', async (req, res) => {
   try {
-    const userBusinessIds = await getUserBusinessIds(req.user.id);
-    const sessions = await whatsappManager.listSessionsForUser(userBusinessIds);
+    const ids = await getUserBusinessIds(req.user.id);
+    const sessions = whatsappManager.listSessionsForUser(ids);
     res.json({ count: sessions.length, sessions });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendManagerError(res, err);
   }
 });
 
 /**
- * POST /logout — Cerrar y destruir una sesión
- * Body: { "businessId": "mi-negocio" }
- * Solo accesible si el businessId pertenece al usuario autenticado.
+ * POST /logout — Desvincula el dispositivo (requiere QR nuevo para volver)
+ * Body: { businessId }
  */
-router.post('/logout', async (req, res) => {
-  const { businessId } = req.body || {};
-
-  if (!validateBusinessId(businessId)) {
-    return res.status(400).json({ error: 'businessId inválido' });
-  }
-
-  // Verificar propiedad
-  const ownership = await requireOwnership(businessId.trim(), req.user.id, res);
-  if (!ownership) return;
-
+router.post('/logout', ownsBody, async (req, res) => {
+  const businessId = req.business.businessId;
   try {
-    const result = await whatsappManager.logout(businessId.trim());
-
-    await logAudit({
-      userId: req.user.id,
-      action: 'session.logout',
-      resource: businessId.trim(),
-      ip: getRequestIp(req),
-      userAgent: req.headers['user-agent'],
-    });
-
+    const result = await whatsappManager.logout(businessId);
+    await audit(req, 'session.logout', businessId);
     res.json(result);
   } catch (err) {
     res.status(404).json({ error: err.message });
@@ -392,105 +269,131 @@ router.post('/logout', async (req, res) => {
 });
 
 /**
- * POST /restart — Reiniciar una sesión
- * Body: { "businessId": "mi-negocio" }
- * Solo accesible si el businessId pertenece al usuario autenticado.
+ * POST /restart — Reinicia la sesión (mantiene la vinculación si sigue válida)
+ * Body: { businessId }
  */
-router.post('/restart', async (req, res) => {
-  const { businessId } = req.body || {};
-
-  if (!validateBusinessId(businessId)) {
-    return res.status(400).json({ error: 'businessId inválido' });
-  }
-
-  // Verificar propiedad
-  const ownership = await requireOwnership(businessId.trim(), req.user.id, res);
-  if (!ownership) return;
-
+router.post('/restart', ownsBody, async (req, res) => {
+  const businessId = req.business.businessId;
   try {
-    const result = await whatsappManager.restart(businessId.trim());
-
-    await logAudit({
-      userId: req.user.id,
-      action: 'session.restart',
-      resource: businessId.trim(),
-      ip: getRequestIp(req),
-      userAgent: req.headers['user-agent'],
-    });
-
+    const result = await whatsappManager.restart(businessId);
+    await audit(req, 'session.restart', businessId);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendManagerError(res, err);
   }
 });
 
 /**
- * GET /businesses — Listar negocios registrados del usuario
- * Retorna todos los businessIds registrados por el usuario con estado de sesión.
+ * GET /businesses — Sesiones registradas del usuario con estado en vivo
  */
 router.get('/businesses', async (req, res) => {
   try {
     const businesses = await getUserBusinesses(req.user.id);
+    const ids = businesses.map((b) => b.id);
 
-    // Enriquecer con estado de sesión actual
-    const enriched = await Promise.all(
-      businesses.map(async (b) => {
-        const status = await whatsappManager.getSessionStatus(b.businessId);
-        const connected = await whatsappManager.isConnected(b.businessId);
-        return {
-          businessId: b.businessId,
-          name: b.name,
-          createdAt: b.createdAt,
-          sessionStatus: status,
-          connected,
-        };
+    // Conteos por sesión en una sola query cada uno
+    const [chatCounts, unread] = await Promise.all([
+      prisma.chat.groupBy({
+        by: ['businessId'],
+        where: { businessId: { in: ids } },
+        _count: { _all: true },
       }),
-    );
+      prisma.chat.groupBy({
+        by: ['businessId'],
+        where: { businessId: { in: ids }, unreadCount: { gt: 0 } },
+        _count: { _all: true },
+      }),
+    ]);
+    const countOf = (rows, id) => rows.find((r) => r.businessId === id)?._count._all || 0;
+
+    const enriched = businesses.map((b) => {
+      const status = whatsappManager.getSessionStatus(b.businessId);
+      return {
+        businessId: b.businessId,
+        name: b.name,
+        phone: b.phone,
+        createdAt: b.createdAt,
+        lastConnected: b.lastConnected,
+        automationsEnabled: b.automationsEnabled,
+        sessionStatus: status,
+        connected: status === 'connected',
+        error: whatsappManager.getSessionError(b.businessId),
+        chats: countOf(chatCounts, b.id),
+        unreadChats: countOf(unread, b.id),
+      };
+    });
 
     res.json({ count: enriched.length, businesses: enriched });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendManagerError(res, err);
   }
 });
 
 /**
- * DELETE /businesses/:businessId — Eliminar (desactivar) un negocio
- * También cierra la sesión de WhatsApp si existe.
- * Solo accesible si el businessId pertenece al usuario autenticado.
+ * GET /businesses/:businessId — Detalle de una sesión
  */
-router.delete('/businesses/:businessId', async (req, res) => {
+router.get('/businesses/:businessId', ownsParam, (req, res) => {
+  const b = req.business;
+  const status = whatsappManager.getSessionStatus(b.businessId);
+  res.json({
+    businessId: b.businessId,
+    name: b.name,
+    phone: b.phone,
+    createdAt: b.createdAt,
+    lastConnected: b.lastConnected,
+    automationsEnabled: b.automationsEnabled,
+    sessionStatus: status,
+    connected: status === 'connected',
+    error: whatsappManager.getSessionError(b.businessId),
+  });
+});
+
+const patchBusinessSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  automationsEnabled: z.boolean().optional(),
+});
+
+/**
+ * PATCH /businesses/:businessId — Renombrar o activar/pausar automatizaciones
+ */
+router.patch('/businesses/:businessId', ownsParam, async (req, res) => {
+  const parsed = patchBusinessSchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+
+  const updated = await prisma.business.update({
+    where: { businessId: req.params.businessId },
+    data: parsed.data,
+  });
+  invalidateBusinessCache(req.params.businessId);
+  await audit(req, 'business.update', req.params.businessId, parsed.data);
+  res.json({
+    businessId: updated.businessId,
+    name: updated.name,
+    automationsEnabled: updated.automationsEnabled,
+  });
+});
+
+/**
+ * DELETE /businesses/:businessId — Cierra la sesión, borra credenciales locales
+ * y desactiva el negocio (el historial queda en la DB).
+ */
+router.delete('/businesses/:businessId', ownsParam, async (req, res) => {
   const { businessId } = req.params;
-
-  if (!validateBusinessId(businessId)) {
-    return res.status(400).json({ error: 'businessId inválido' });
-  }
-
-  // Verificar propiedad
-  const ownership = await requireOwnership(businessId, req.user.id, res);
-  if (!ownership) return;
-
   try {
-    // Cerrar sesión de WhatsApp si existe
-    try {
-      await whatsappManager.logout(businessId);
-    } catch {
-      // Ignorar si la sesión no existe
-    }
-
-    // Desactivar el business (soft-delete)
+    await whatsappManager.purge(businessId);
     await deactivateBusiness(businessId, req.user.id);
+    invalidateBusinessCache(businessId);
 
-    await logAudit({
-      userId: req.user.id,
-      action: 'business.delete',
-      resource: businessId,
-      ip: getRequestIp(req),
-      userAgent: req.headers['user-agent'],
+    // Cancelar mensajes programados pendientes de esta sesión
+    await prisma.scheduledMessage.updateMany({
+      where: { businessId: req.business.id, status: 'pending' },
+      data: { status: 'cancelled', error: 'La sesión fue eliminada' },
     });
 
-    res.json({ message: `Business "${businessId}" eliminado exitosamente` });
+    await audit(req, 'business.delete', businessId);
+    res.json({ message: `Sesión "${businessId}" eliminada` });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendManagerError(res, err);
   }
 });
 
