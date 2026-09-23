@@ -54,7 +54,12 @@ export async function resolveBusiness(businessId) {
   if (businessCache.has(businessId)) return businessCache.get(businessId);
   const business = await prisma.business.findUnique({
     where: { businessId },
-    select: { id: true, userId: true, businessId: true, automationsEnabled: true },
+    select: {
+      id: true,
+      userId: true,
+      businessId: true,
+      automationsEnabled: true,
+    },
   });
   if (business) businessCache.set(businessId, business);
   return business;
@@ -77,7 +82,11 @@ const previewOf = (body, type, { duration, filename } = {}) => {
     const name = /^FN[^:]*:(.+)$/m.exec(text)?.[1]?.trim();
     text = `${label}${name ? `: ${name}` : ''}`;
   } else if (label) {
-    const detail = duration ? ` ${formatDuration(duration)}` : filename ? `: ${filename}` : '';
+    const detail = duration
+      ? ` ${formatDuration(duration)}`
+      : filename
+        ? `: ${filename}`
+        : '';
     text = text ? `${label}: ${text}` : `${label}${detail}`;
   }
   text ||= `[${type}]`;
@@ -96,14 +105,18 @@ function extractContent(msg) {
     mediaMime: data.mimetype || null,
     mediaName: data.filename || null,
     mediaSize: Number.isFinite(data.size) ? data.size : null,
-    mediaDuration: msg.duration ? Math.round(Number(msg.duration)) || null : null,
+    mediaDuration: msg.duration
+      ? Math.round(Number(msg.duration)) || null
+      : null,
     latitude: null,
     longitude: null,
   };
   if (msg.type === 'location' && msg.location) {
     fields.latitude = Number(msg.location.latitude) || null;
     fields.longitude = Number(msg.location.longitude) || null;
-    fields.body = [msg.location.name, msg.location.address].filter(Boolean).join('\n');
+    fields.body = [msg.location.name, msg.location.address]
+      .filter(Boolean)
+      .join('\n');
   }
   return fields;
 }
@@ -140,7 +153,8 @@ async function describeChat(msg, waChatId) {
           contact?.name ||
           (chatNameIsNumber ? contact?.pushname || info.name : info.name) ||
           null;
-        if (contact?.number) info.phone = contact.number;
+        // Ojo: en contactos @lid, contact.number es el LID (no un teléfono), por eso
+        // el teléfono se toma únicamente de ids @c.us (ver `phone` arriba).
       }
     } catch {
       /* ignorar */
@@ -180,9 +194,7 @@ async function touchChat(
       lastMessageAt: timestamp,
       lastMessage: preview,
       archived: false,
-      ...(incoming
-        ? { unreadCount: { increment: 1 } }
-        : { unreadCount: 0 }), // si respondimos, la conversación se considera leída
+      ...(incoming ? { unreadCount: { increment: 1 } } : { unreadCount: 0 }), // si respondimos, la conversación se considera leída
     },
   });
 }
@@ -206,21 +218,62 @@ async function upsertMessage(where, create, update) {
  *
  * @returns {Promise<{ chat, message, created } | null>}
  */
-export async function saveWaMessage(businessId, msg, { source } = {}) {
+/**
+ * Parte única del id de un mensaje de WhatsApp ("fromMe_remote_ID[_participant]").
+ * El mismo mensaje puede llegar con remote "@lid" o con el número "@c.us";
+ * este fragmento es igual en ambos casos.
+ */
+export const messageKeyId = (waMessageId) => waMessageId?.split('_')[2] || null;
+
+/**
+ * Busca el mismo mensaje guardado con otro "remote" (@lid vs @c.us) en un chat.
+ */
+async function findSibling(chatId, waMessageId, direction) {
+  const keyId = messageKeyId(waMessageId);
+  if (!keyId || keyId.length < 8) return null;
+  return prisma.message.findFirst({
+    where: { chatId, direction, waMessageId: { contains: `_${keyId}` } },
+  });
+}
+
+/**
+ * @param {string} businessId
+ * @param {object} msg Message de whatsapp-web.js
+ * @param {{ source?: string, resolveChatId?: (id: string) => Promise<string> }} [opts]
+ *   resolveChatId traduce ids "@lid" al número ("@c.us") para que cada persona
+ *   tenga una sola conversación.
+ */
+export async function saveWaMessage(
+  businessId,
+  msg,
+  { source, resolveChatId } = {},
+) {
   const waMessageId = serializeId(msg?.id);
   if (!waMessageId) {
-    console.warn(`⚠️  Mensaje sin id descartado (${businessId}, tipo ${msg?.type})`);
+    console.warn(
+      `⚠️  Mensaje sin id descartado (${businessId}, tipo ${msg?.type})`,
+    );
     return null;
   }
   if (IGNORED_TYPES.has(msg.type)) return null;
 
   const incoming = !msg.fromMe;
-  const waChatId = serializeId(incoming ? msg.from : msg.to);
+  const rawChatId = serializeId(incoming ? msg.from : msg.to);
+  const waChatId =
+    rawChatId && resolveChatId
+      ? await resolveChatId(rawChatId).catch(() => rawChatId)
+      : rawChatId;
   if (!waChatId) {
-    console.warn(`⚠️  Mensaje ${waMessageId} sin chat descartado (${businessId})`);
+    console.warn(
+      `⚠️  Mensaje ${waMessageId} sin chat descartado (${businessId})`,
+    );
     return null;
   }
-  if (msg.isStatus || waChatId === 'status@broadcast' || waChatId.endsWith('@newsletter')) {
+  if (
+    msg.isStatus ||
+    waChatId === 'status@broadcast' ||
+    waChatId.endsWith('@newsletter')
+  ) {
     return null;
   }
 
@@ -240,6 +293,25 @@ export async function saveWaMessage(businessId, msg, { source } = {}) {
     },
     select: { id: true },
   });
+
+  // ¿Ya está guardado con el otro formato de id (@lid / @c.us)?
+  if (!existing) {
+    const knownChat = await prisma.chat.findUnique({
+      where: { businessId_waChatId: { businessId: business.id, waChatId } },
+    });
+    const sibling =
+      knownChat &&
+      (await findSibling(knownChat.id, waMessageId, incoming ? 'in' : 'out'));
+    if (sibling) {
+      const message = source
+        ? await prisma.message.update({
+            where: { id: sibling.id },
+            data: { source },
+          })
+        : sibling;
+      return { chat: knownChat, message, created: false };
+    }
+  }
 
   const info = await describeChat(msg, waChatId);
   const chat = existing
@@ -319,7 +391,13 @@ export async function updateAck(businessId, msg, ack) {
 /**
  * Registra un intento de envío fallido (no existe waMessageId).
  */
-export async function recordFailedOutgoing(businessId, waChatId, body, source, error) {
+export async function recordFailedOutgoing(
+  businessId,
+  waChatId,
+  body,
+  source,
+  error,
+) {
   const business = await resolveBusiness(businessId);
   if (!business) return null;
 
@@ -345,7 +423,11 @@ export async function recordFailedOutgoing(businessId, waChatId, body, source, e
     },
   });
 
-  bus.publish('message.new', businessId, { message, chat, userId: business.userId });
+  bus.publish('message.new', businessId, {
+    message,
+    chat,
+    userId: business.userId,
+  });
   return message;
 }
 
@@ -357,4 +439,147 @@ export async function markChatRead(chatId) {
     where: { id: chatId },
     data: { unreadCount: 0 },
   });
+}
+
+/**
+ * Une las conversaciones "@lid" con la del número real ("@c.us") de la misma persona.
+ * Mueve los mensajes (sin duplicar los que ya estaban con el otro id), conserva
+ * nombre, no leídos y último mensaje, y borra el chat @lid.
+ *
+ * @param {string} businessId
+ * @param {(id: string) => Promise<string>} resolveChatId  traduce @lid → @c.us
+ * @returns {Promise<{ merged: number, renamed: number }>}
+ */
+export async function mergeLidChats(businessId, resolveChatId) {
+  const business = await resolveBusiness(businessId);
+  if (!business) return { merged: 0, renamed: 0 };
+
+  const lidChats = await prisma.chat.findMany({
+    where: { businessId: business.id, waChatId: { endsWith: '@lid' } },
+  });
+
+  let merged = 0;
+  let renamed = 0;
+
+  for (const lidChat of lidChats) {
+    const pnId = await resolveChatId(lidChat.waChatId).catch(
+      () => lidChat.waChatId,
+    );
+    if (!pnId || pnId === lidChat.waChatId || !pnId.endsWith('@c.us')) continue;
+    const phone = pnId.split('@')[0];
+
+    const target = await prisma.chat.findUnique({
+      where: {
+        businessId_waChatId: { businessId: business.id, waChatId: pnId },
+      },
+    });
+
+    // No hay chat con el número: alcanza con corregir el id del chat @lid
+    if (!target) {
+      const updated = await prisma.chat.update({
+        where: { id: lidChat.id },
+        data: { waChatId: pnId, phone },
+      });
+      bus.publish('chat.updated', businessId, {
+        chat: updated,
+        userId: business.userId,
+      });
+      renamed++;
+      continue;
+    }
+
+    await prisma.$transaction(
+      async (tx) => {
+        const [moving, existingTarget] = await Promise.all([
+          tx.message.findMany({ where: { chatId: lidChat.id } }),
+          tx.message.findMany({
+            where: { chatId: target.id },
+            select: {
+              id: true,
+              waMessageId: true,
+              direction: true,
+              mediaFile: true,
+            },
+          }),
+        ]);
+        const inTarget = new Map(
+          existingTarget.map((t) => [
+            `${t.direction}|${messageKeyId(t.waMessageId)}`,
+            t,
+          ]),
+        );
+
+        const moveIds = [];
+        const deleteIds = [];
+        for (const m of moving) {
+          const dup = inTarget.get(
+            `${m.direction}|${messageKeyId(m.waMessageId)}`,
+          );
+          if (!dup || !messageKeyId(m.waMessageId)) {
+            moveIds.push(m.id);
+            continue;
+          }
+          deleteIds.push(m.id);
+          // Conservar el adjunto descargado si solo lo tenía la copia @lid
+          if (m.mediaFile && !dup.mediaFile) {
+            await tx.message.update({
+              where: { id: dup.id },
+              data: {
+                mediaFile: m.mediaFile,
+                mediaMime: m.mediaMime,
+                mediaName: m.mediaName,
+                mediaSize: m.mediaSize,
+              },
+            });
+          }
+        }
+        if (deleteIds.length)
+          await tx.message.deleteMany({ where: { id: { in: deleteIds } } });
+        if (moveIds.length) {
+          await tx.message.updateMany({
+            where: { id: { in: moveIds } },
+            data: { chatId: target.id },
+          });
+        }
+
+        const latest =
+          (lidChat.lastMessageAt?.getTime() ?? 0) >
+          (target.lastMessageAt?.getTime() ?? 0)
+            ? lidChat
+            : target;
+        const lastAuto = [lidChat.lastAutoReplyAt, target.lastAutoReplyAt]
+          .filter(Boolean)
+          .sort((a, b) => b - a)[0];
+
+        await tx.chat.update({
+          where: { id: target.id },
+          data: {
+            name: target.name || lidChat.name,
+            phone,
+            unreadCount: target.unreadCount + lidChat.unreadCount,
+            lastMessageAt: latest.lastMessageAt,
+            lastMessage: latest.lastMessage,
+            lastAutoReplyAt: lastAuto ?? null,
+            archived: target.archived && lidChat.archived,
+          },
+        });
+        await tx.chat.delete({ where: { id: lidChat.id } });
+      },
+      // Neon puede tener latencia alta: más margen que los 5 s por defecto
+      { timeout: 60_000, maxWait: 10_000 },
+    );
+
+    bus.publish('chat.updated', businessId, {
+      chat: target,
+      userId: business.userId,
+    });
+    merged++;
+  }
+
+  if (merged || renamed) {
+    console.log(
+      `🔗 ${businessId}: ${merged} chats duplicados unidos, ${renamed} corregidos`,
+    );
+  }
+  return { merged, renamed };
 }

@@ -10,6 +10,7 @@ import {
   updateAck,
   recordFailedOutgoing,
   resolveBusiness,
+  mergeLidChats,
 } from '../services/messageStore.js';
 import { EAGER_TYPES, downloadAndStore, hasCachedFile } from '../services/mediaStore.js';
 
@@ -44,6 +45,43 @@ class WhatsAppManager {
     this.lastSendAt = new Map(); // businessId → timestamp
     this.reconnectAttempts = new Map(); // businessId → n
     this.manualStops = new Set(); // businessIds cerrados a propósito (no reconectar)
+    this.lidToPhone = new Map(); // "businessId|xxx@lid" → "549...@c.us"
+  }
+
+  /**
+   * WhatsApp identifica a algunos contactos con un id interno "@lid" en lugar del
+   * número. Lo traduce al id con número ("@c.us") para que cada persona tenga una
+   * sola conversación. Si no se puede resolver, devuelve el id original.
+   */
+  async canonicalChatId(businessId, waChatId) {
+    if (!waChatId?.endsWith('@lid')) return waChatId;
+    const cacheKey = `${businessId}|${waChatId}`;
+    if (this.lidToPhone.has(cacheKey)) return this.lidToPhone.get(cacheKey);
+
+    const client = this.clients.get(businessId);
+    if (!client || !this.isConnected(businessId)) return waChatId;
+    try {
+      const [res] = await client.getContactLidAndPhone([waChatId]);
+      const pn = res?.pn;
+      if (pn && pn.endsWith('@c.us')) {
+        this.lidToPhone.set(cacheKey, pn);
+        return pn;
+      }
+    } catch {
+      /* sin número visible (p.ej. privacidad en grupos): se deja el @lid */
+    }
+    return waChatId;
+  }
+
+  /** Opciones para saveWaMessage con la traducción @lid → número de esta sesión */
+  _saveOpts(businessId, extra = {}) {
+    return { ...extra, resolveChatId: (id) => this.canonicalChatId(businessId, id) };
+  }
+
+  /** Une chats duplicados (@lid + número) de una sesión. */
+  async mergeDuplicateChats(businessId) {
+    this._requireClient(businessId);
+    return mergeLidChats(businessId, (id) => this.canonicalChatId(businessId, id));
   }
 
   // ─── Estado ─────────────────────────────────────────────
@@ -157,7 +195,10 @@ class WhatsAppManager {
         })
         .catch(() => {});
 
-      this._autoSyncIfEmpty(businessId);
+      // Unir chats duplicados (@lid + número) y, si no hay chats, importar los recientes
+      this.mergeDuplicateChats(businessId)
+        .catch((err) => console.warn(`⚠️  No se pudieron unir chats de ${businessId}: ${err.message}`))
+        .finally(() => this._autoSyncIfEmpty(businessId));
     });
 
     client.on('auth_failure', (msg) => {
@@ -188,7 +229,7 @@ class WhatsAppManager {
 
     // Persistir TODOS los mensajes (entrantes y salientes, incluso desde el celular)
     client.on('message_create', (msg) => {
-      saveWaMessage(businessId, msg)
+      saveWaMessage(businessId, msg, this._saveOpts(businessId))
         .then((res) => {
           if (!res?.created) return;
           if (res.message.direction === 'in') {
@@ -255,6 +296,9 @@ class WhatsAppManager {
     const client = this.clients.get(businessId);
     this.clients.delete(businessId);
     this.sendQueues.delete(businessId);
+    for (const key of this.lidToPhone.keys()) {
+      if (key.startsWith(`${businessId}|`)) this.lidToPhone.delete(key);
+    }
     if (client) {
       try {
         await client.destroy();
@@ -432,7 +476,7 @@ class WhatsAppManager {
         const result = await client.sendMessage(chatId, message, {
           ...(quotedMessageId && { quotedMessageId }),
         });
-        const saved = await saveWaMessage(businessId, result, { source });
+        const saved = await saveWaMessage(businessId, result, this._saveOpts(businessId, { source }));
         return {
           id: result.id?.id,
           waMessageId: result.id?._serialized,
@@ -497,7 +541,7 @@ class WhatsAppManager {
     }
     let imported = 0;
     for (const msg of messages) {
-      const res = await saveWaMessage(businessId, msg).catch(() => null);
+      const res = await saveWaMessage(businessId, msg, this._saveOpts(businessId)).catch(() => null);
       if (res?.created) imported++;
     }
     return { imported, fetched: messages.length };
@@ -551,7 +595,7 @@ class WhatsAppManager {
         const chat = await client.getChatById(id);
         const messages = await chat.fetchMessages({ limit: messagesPerChat });
         for (const msg of messages) {
-          const res = await saveWaMessage(businessId, msg).catch(() => null);
+          const res = await saveWaMessage(businessId, msg, this._saveOpts(businessId)).catch(() => null);
           if (res?.created) imported++;
         }
       } catch (err) {
@@ -559,10 +603,11 @@ class WhatsAppManager {
         console.warn(`⚠️  No se pudo importar el chat ${id} (${businessId}): ${err.message}`);
       }
     }
+    const { merged } = await this.mergeDuplicateChats(businessId).catch(() => ({ merged: 0 }));
     console.log(
       `📥 Sync ${businessId}: ${targets.length} chats, ${imported} mensajes nuevos, ${failed} con error`,
     );
-    return { chats: targets.length, imported, failed };
+    return { chats: targets.length, imported, failed, merged };
   }
 
   /**
