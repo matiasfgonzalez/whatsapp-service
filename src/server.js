@@ -13,6 +13,7 @@ import authClerk from './middleware/authClerk.js';
 import authApiKey from './middleware/authApiKey.js';
 import authApiKeyOrClerk from './middleware/authApiKeyOrClerk.js';
 import chatRoutes from './routes/chatRoutes.js';
+import messageRoutes from './routes/messageRoutes.js';
 import templateRoutes from './routes/templateRoutes.js';
 import automationRoutes from './routes/automationRoutes.js';
 import scheduleRoutes from './routes/scheduleRoutes.js';
@@ -78,6 +79,7 @@ app.use('/api/v1/api-keys', authClerk, apiKeyRoutes);
 // Rutas protegidas por API Key O Clerk JWT (dashboard + integraciones externas)
 app.use('/api/v1/whatsapp', authApiKeyOrClerk, whatsappRoutes);
 app.use('/api/v1/chats', authApiKeyOrClerk, chatRoutes);
+app.use('/api/v1/messages', authApiKeyOrClerk, messageRoutes);
 app.use('/api/v1/templates', authApiKeyOrClerk, templateRoutes);
 app.use('/api/v1/automations', authApiKeyOrClerk, automationRoutes);
 app.use('/api/v1/scheduled', authApiKeyOrClerk, scheduleRoutes);

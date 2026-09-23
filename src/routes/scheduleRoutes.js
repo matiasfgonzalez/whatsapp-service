@@ -32,18 +32,26 @@ const scheduleSchema = z.object({
 
 const serialize = (s) => ({ ...s, businessId: s.business.businessId, businessName: s.business.name, business: undefined });
 
+const STATUSES = new Set(['pending', 'processing', 'sent', 'failed', 'cancelled']);
+
 /**
- * GET /scheduled?status=pending|sent|failed|cancelled
+ * GET /scheduled?status=pending  |  ?status=sent,failed,cancelled
+ * Pendientes: el próximo primero. Historial: el más reciente primero.
  */
 router.get('/', async (req, res) => {
-  const { status } = req.query;
+  const statuses =
+    typeof req.query.status === 'string'
+      ? req.query.status.split(',').map((s) => s.trim()).filter((s) => STATUSES.has(s))
+      : [];
+  const onlyPending = statuses.length > 0 && statuses.every((s) => s === 'pending' || s === 'processing');
+
   const items = await prisma.scheduledMessage.findMany({
     where: {
       business: { userId: req.user.id },
-      ...(typeof status === 'string' && status && { status }),
+      ...(statuses.length && { status: { in: statuses } }),
     },
     include: { business: { select: { businessId: true, name: true } } },
-    orderBy: { sendAt: status === 'pending' ? 'asc' : 'desc' },
+    orderBy: { sendAt: onlyPending ? 'asc' : 'desc' },
     take: 200,
   });
   res.json(items.map(serialize));
