@@ -47,3 +47,6 @@ build/
 *.seed
 *.pid.lock
 *.tgz
+
+# media/ guarda fotos, audios y documentos recibidos
+media/

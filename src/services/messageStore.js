@@ -1,5 +1,6 @@
 import prisma from '../lib/prisma.js';
 import bus from '../lib/events.js';
+import { MEDIA_LABEL } from './mediaStore.js';
 
 // Tipos de mensaje de sistema que no se muestran en el inbox
 const IGNORED_TYPES = new Set([
@@ -63,10 +64,49 @@ export function invalidateBusinessCache(businessId) {
   businessCache.delete(businessId);
 }
 
-const previewOf = (body, type) => {
-  const text = body?.trim() || `[${type}]`;
+const formatDuration = (secs) =>
+  `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')}`;
+
+/**
+ * Texto corto para la lista de chats: "Foto: caption", "Nota de voz 0:12", etc.
+ */
+const previewOf = (body, type, { duration, filename } = {}) => {
+  const label = MEDIA_LABEL[type];
+  let text = body?.trim() || '';
+  if (type === 'vcard' || type === 'multi_vcard') {
+    const name = /^FN[^:]*:(.+)$/m.exec(text)?.[1]?.trim();
+    text = `${label}${name ? `: ${name}` : ''}`;
+  } else if (label) {
+    const detail = duration ? ` ${formatDuration(duration)}` : filename ? `: ${filename}` : '';
+    text = text ? `${label}: ${text}` : `${label}${detail}`;
+  }
+  text ||= `[${type}]`;
   return text.length > 120 ? `${text.slice(0, 117)}...` : text;
 };
+
+/**
+ * Campos de adjunto / ubicación a partir del mensaje de whatsapp-web.js.
+ * En ubicaciones, `body` trae la miniatura JPEG en base64: se reemplaza por
+ * nombre y dirección del lugar.
+ */
+function extractContent(msg) {
+  const data = msg._data || {};
+  const fields = {
+    body: msg.body || '',
+    mediaMime: data.mimetype || null,
+    mediaName: data.filename || null,
+    mediaSize: Number.isFinite(data.size) ? data.size : null,
+    mediaDuration: msg.duration ? Math.round(Number(msg.duration)) || null : null,
+    latitude: null,
+    longitude: null,
+  };
+  if (msg.type === 'location' && msg.location) {
+    fields.latitude = Number(msg.location.latitude) || null;
+    fields.longitude = Number(msg.location.longitude) || null;
+    fields.body = [msg.location.name, msg.location.address].filter(Boolean).join('\n');
+  }
+  return fields;
+}
 
 /**
  * Obtiene nombre / teléfono / grupo de un chat de WhatsApp.
@@ -113,8 +153,13 @@ async function describeChat(msg, waChatId) {
 /**
  * Crea o actualiza un chat y le aplica el último mensaje.
  */
-async function touchChat(business, waChatId, info, { body, type, timestamp, incoming }) {
-  const preview = previewOf(body, type);
+async function touchChat(
+  business,
+  waChatId,
+  info,
+  { body, type, timestamp, incoming, duration, filename },
+) {
+  const preview = previewOf(body, type, { duration, filename });
   return prisma.chat.upsert({
     where: {
       businessId_waChatId: { businessId: business.id, waChatId },
@@ -182,7 +227,8 @@ export async function saveWaMessage(businessId, msg, { source } = {}) {
   const business = await resolveBusiness(businessId);
   if (!business) return null;
 
-  const body = msg.body || '';
+  const content = extractContent(msg);
+  const { body } = content;
   const timestamp = msg.timestamp ? new Date(msg.timestamp * 1000) : new Date();
 
   const existing = await prisma.message.findUnique({
@@ -205,6 +251,8 @@ export async function saveWaMessage(businessId, msg, { source } = {}) {
         type: msg.type,
         timestamp,
         incoming,
+        duration: content.mediaDuration,
+        filename: content.mediaName,
       });
 
   if (!chat) return null;
@@ -221,7 +269,7 @@ export async function saveWaMessage(businessId, msg, { source } = {}) {
       chatId: chat.id,
       waMessageId,
       direction: incoming ? 'in' : 'out',
-      body,
+      ...content,
       type: msg.type || 'chat',
       hasMedia: !!msg.hasMedia,
       status: incoming ? 'received' : ackToStatus(msg.ack),

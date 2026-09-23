@@ -11,6 +11,7 @@ import {
   recordFailedOutgoing,
   resolveBusiness,
 } from '../services/messageStore.js';
+import { EAGER_TYPES, downloadAndStore, hasCachedFile } from '../services/mediaStore.js';
 
 const { Client, LocalAuth } = pkg;
 
@@ -189,8 +190,15 @@ class WhatsAppManager {
     client.on('message_create', (msg) => {
       saveWaMessage(businessId, msg)
         .then((res) => {
-          if (res?.created && res.message.direction === 'in') {
+          if (!res?.created) return;
+          if (res.message.direction === 'in') {
             console.log(`📩 Mensaje recibido en ${businessId} de ${res.chat.name || res.chat.waChatId}`);
+          }
+          // Fotos, stickers y audios se bajan al llegar: WhatsApp los borra de sus servidores con el tiempo
+          if (res.message.hasMedia && EAGER_TYPES.has(res.message.type)) {
+            downloadAndStore(res.message, msg).catch((err) =>
+              console.warn(`⚠️  No se pudo descargar el adjunto ${res.message.id}: ${err.message}`),
+            );
           }
         })
         .catch((err) =>
@@ -555,6 +563,28 @@ class WhatsAppManager {
       `📥 Sync ${businessId}: ${targets.length} chats, ${imported} mensajes nuevos, ${failed} con error`,
     );
     return { chats: targets.length, imported, failed };
+  }
+
+  /**
+   * Devuelve el registro con el adjunto descargado (lo baja de WhatsApp si hace falta).
+   * @param {string} businessId
+   * @param {object} message registro de la tabla messages
+   */
+  async ensureMedia(businessId, message) {
+    if (hasCachedFile(message)) return message;
+    const client = this._requireClient(businessId);
+    let waMsg = null;
+    try {
+      waMsg = message.waMessageId ? await client.getMessageById(message.waMessageId) : null;
+    } catch {
+      /* se informa abajo */
+    }
+    if (!waMsg) {
+      throw Object.assign(new Error('El mensaje ya no está disponible en WhatsApp.'), {
+        code: 'MEDIA_UNAVAILABLE',
+      });
+    }
+    return downloadAndStore(message, waMsg);
   }
 
   // ─── Información ────────────────────────────────────────

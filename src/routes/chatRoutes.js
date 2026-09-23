@@ -4,6 +4,8 @@ import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
 import { markChatRead } from '../services/messageStore.js';
 import bus from '../lib/events.js';
+import path from 'path';
+import { absoluteMediaPath } from '../services/mediaStore.js';
 import {
   sendManagerError,
   sendValidationError,
@@ -118,6 +120,45 @@ router.get('/:chatId/messages', async (req, res) => {
   res.json({
     messages: rows.reverse(),
     hasMore: rows.length === limit,
+  });
+});
+
+// Tipos que el navegador muestra/reproduce directamente; el resto se descarga
+const INLINE_MIME = /^(image|audio|video)\//;
+
+/**
+ * GET /chats/:chatId/messages/:messageId/media — Archivo adjunto de un mensaje.
+ * Si todavía no está en el servidor lo descarga de WhatsApp (requiere la línea conectada).
+ * Soporta Range (adelantar audios y videos). ?download=1 fuerza la descarga.
+ */
+router.get('/:chatId/messages/:messageId/media', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+
+  let message = await prisma.message.findFirst({
+    where: { id: req.params.messageId, chatId: chat.id },
+  });
+  if (!message?.hasMedia) {
+    return res.status(404).json({ error: 'Este mensaje no tiene adjuntos', code: 'NO_MEDIA' });
+  }
+
+  try {
+    message = await whatsappManager.ensureMedia(chat.business.businessId, message);
+  } catch (err) {
+    return sendManagerError(res, err);
+  }
+
+  const mime = message.mediaMime || 'application/octet-stream';
+  const filename = message.mediaName || path.basename(message.mediaFile);
+  if (req.query.download === '1' || !INLINE_MIME.test(mime)) {
+    res.attachment(filename);
+  }
+  res.sendFile(absoluteMediaPath(message.mediaFile), {
+    headers: {
+      'Content-Type': mime,
+      // Los adjuntos no cambian nunca: el navegador puede guardarlos en caché
+      'Cache-Control': 'private, max-age=31536000, immutable',
+    },
   });
 });
 

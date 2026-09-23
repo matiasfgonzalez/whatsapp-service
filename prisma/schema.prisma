@@ -83,22 +83,31 @@ model Chat {
 
 // ─── Mensaje (entrante o saliente) ───────────────────────
 model Message {
-  id          String   @id @default(uuid())
-  businessId  String   @map("business_id")
-  chatId      String   @map("chat_id")
-  waMessageId String?  @map("wa_message_id") // id serializado de WhatsApp (dedupe)
-  direction   String // "in" | "out"
-  body        String
-  type        String   @default("chat") // chat | image | audio | video | document | sticker | ...
-  hasMedia    Boolean  @default(false) @map("has_media")
+  id            String   @id @default(uuid())
+  businessId    String   @map("business_id")
+  chatId        String   @map("chat_id")
+  waMessageId   String?  @map("wa_message_id") // id serializado de WhatsApp (dedupe)
+  direction     String // "in" | "out"
+  body          String
+  type          String   @default("chat") // chat | image | audio | video | document | sticker | ...
+  hasMedia      Boolean  @default(false) @map("has_media")
+  // Adjuntos: metadatos al recibir; el archivo se descarga a MEDIA_DIR (media_file = ruta relativa)
+  mediaMime     String?  @map("media_mime")
+  mediaName     String?  @map("media_name")
+  mediaSize     Int?     @map("media_size")
+  mediaDuration Int?     @map("media_duration") // segundos (audio / video)
+  mediaFile     String?  @map("media_file")
+  // Ubicaciones
+  latitude      Float?
+  longitude     Float?
   // pending | sent | delivered | read | failed | received
-  status      String   @default("pending")
-  error       String?
+  status        String   @default("pending")
+  error         String?
   // Origen del mensaje saliente: dashboard | api | automation | schedule | phone
-  source      String?
-  author      String? // en grupos: quién lo envió
-  timestamp   DateTime @default(now())
-  createdAt   DateTime @default(now()) @map("created_at")
+  source        String?
+  author        String? // en grupos: quién lo envió
+  timestamp     DateTime @default(now())
+  createdAt     DateTime @default(now()) @map("created_at")
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
   chat     Chat     @relation(fields: [chatId], references: [id], onDelete: Cascade)
