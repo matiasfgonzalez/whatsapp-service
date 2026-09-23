@@ -20,6 +20,10 @@ const SESSIONS_DIR = './sessions';
 const SEND_MIN_INTERVAL_MS = Number(process.env.SEND_MIN_INTERVAL_MS || 1500);
 const SEND_JITTER_MS = Number(process.env.SEND_JITTER_MS || 1000);
 
+// Cuántas veces se renueva el QR (~20s c/u) antes de apagar la línea si nadie lo escanea.
+// Evita dejar un Chromium generando QRs para siempre (p.ej. una sesión restaurada vencida).
+const QR_MAX_RETRIES = Number(process.env.QR_MAX_RETRIES || 6);
+
 // Reconexión automática ante caídas que no sean un logout del usuario
 const MAX_RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY_MS = 15_000;
@@ -93,6 +97,7 @@ class WhatsAppManager {
 
     const client = new Client({
       authStrategy: new LocalAuth({ clientId: businessId, dataPath: SESSIONS_DIR }),
+      qrMaxRetries: QR_MAX_RETRIES,
       puppeteer: {
         headless: true,
         args: [
@@ -164,15 +169,15 @@ class WhatsAppManager {
     client.on('disconnected', (reason) => {
       console.log(`❌ Desconectado ${businessId}: ${reason}`);
       const loggedOut = reason === 'LOGOUT' || reason === 'UNPAIRED';
-      this._setState(businessId, {
-        status: 'disconnected',
-        qr: null,
-        error: loggedOut
-          ? 'El dispositivo fue desvinculado desde el teléfono.'
-          : `Conexión perdida (${reason}).`,
-      });
+      const qrExpired = /qr ?code/i.test(String(reason));
+      let error = `Conexión perdida (${reason}).`;
+      if (loggedOut) error = 'El dispositivo fue desvinculado desde el teléfono.';
+      if (qrExpired) error = 'El código QR venció sin escanearse. Encendé la línea para generar uno nuevo.';
+
+      this._setState(businessId, { status: 'disconnected', qr: null, error });
       this._destroyClient(businessId).then(() => {
-        if (!loggedOut) this._scheduleReconnect(businessId);
+        // Solo se reintenta ante caídas de conexión, no si el usuario no escaneó o desvinculó
+        if (!loggedOut && !qrExpired) this._scheduleReconnect(businessId);
       });
     });
 

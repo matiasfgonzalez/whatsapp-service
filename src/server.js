@@ -1,8 +1,9 @@
+// Cargar .env ANTES que cualquier otro módulo (algunos leen process.env al importarse)
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import dotenv from 'dotenv';
 import whatsappRoutes from './routes/whatsappRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import apiKeyRoutes from './routes/apiKeyRoutes.js';
@@ -20,8 +21,6 @@ import auditRoutes from './routes/auditRoutes.js';
 import eventRoutes from './routes/eventRoutes.js';
 import { startAutomationEngine } from './services/automationEngine.js';
 import { startScheduler, stopScheduler } from './services/scheduler.js';
-
-dotenv.config();
 
 const app = express();
 
@@ -58,7 +57,8 @@ app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // ─── Health check ────────────────────────────────────────
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', uptime: process.uptime() });
+  // `api` permite al dashboard detectar si el backend está desactualizado
+  res.json({ status: 'ok', api: 2, uptime: process.uptime() });
 });
 
 // ─── Rutas ───────────────────────────────────────────────
