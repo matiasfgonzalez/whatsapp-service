@@ -113,6 +113,8 @@ class WhatsAppManager {
     this._bindEvents(businessId, client);
 
     client.initialize().catch((err) => {
+      // Si se cerró a propósito mientras arrancaba (logout/eliminar), no es un error
+      if (this.manualStops.has(businessId) && !this.clients.has(businessId)) return;
       console.error(`❌ Error inicializando ${businessId}:`, err.message);
       this._setState(businessId, {
         status: 'disconnected',
@@ -153,6 +155,8 @@ class WhatsAppManager {
           data: { phone, lastConnected: new Date() },
         })
         .catch(() => {});
+
+      this._autoSyncIfEmpty(businessId);
     });
 
     client.on('auth_failure', (msg) => {
@@ -183,9 +187,15 @@ class WhatsAppManager {
 
     // Persistir TODOS los mensajes (entrantes y salientes, incluso desde el celular)
     client.on('message_create', (msg) => {
-      saveWaMessage(businessId, msg).catch((err) =>
-        console.error(`❌ Error guardando mensaje (${businessId}):`, err.message),
-      );
+      saveWaMessage(businessId, msg)
+        .then((res) => {
+          if (res?.created && res.message.direction === 'in') {
+            console.log(`📩 Mensaje recibido en ${businessId} de ${res.chat.name || res.chat.waChatId}`);
+          }
+        })
+        .catch((err) =>
+          console.error(`❌ Error guardando mensaje (${businessId}):`, err.message),
+        );
     });
 
     client.on('message_ack', (msg, ack) => {
@@ -195,6 +205,25 @@ class WhatsAppManager {
     client.on('error', (err) => {
       console.error(`💥 Error en cliente ${businessId}:`, err.message);
     });
+  }
+
+  /**
+   * Primera conexión de un número: si todavía no hay chats guardados, importa los
+   * recientes en segundo plano para no arrancar con la bandeja vacía.
+   */
+  async _autoSyncIfEmpty(businessId) {
+    try {
+      const business = await resolveBusiness(businessId);
+      if (!business) return;
+      const chats = await prisma.chat.count({ where: { businessId: business.id } });
+      if (chats > 0) return;
+      // Dar tiempo a que WhatsApp Web termine de cargar los chats
+      await sleep(8000);
+      if (!this.isConnected(businessId)) return;
+      await this.syncRecentChats(businessId);
+    } catch (err) {
+      console.warn(`⚠️  Importación inicial de ${businessId} falló: ${err.message}`);
+    }
   }
 
   _scheduleReconnect(businessId) {
@@ -449,8 +478,15 @@ class WhatsAppManager {
    */
   async syncChatHistory(businessId, waChatId, limit = 50) {
     const client = this._requireClient(businessId);
-    const chat = await client.getChatById(waChatId);
-    const messages = await chat.fetchMessages({ limit });
+    let messages;
+    try {
+      const chat = await client.getChatById(waChatId);
+      messages = await chat.fetchMessages({ limit });
+    } catch (err) {
+      const e = new Error(`WhatsApp no devolvió el historial de este chat (${err.message}).`);
+      e.code = 'SYNC_FAILED';
+      throw e;
+    }
     let imported = 0;
     for (const msg of messages) {
       const res = await saveWaMessage(businessId, msg).catch(() => null);
@@ -463,25 +499,62 @@ class WhatsAppManager {
    * Importa los chats más recientes (con su último mensaje) desde WhatsApp.
    * Útil la primera vez que se conecta una sesión, para no arrancar con el inbox vacío.
    */
+  /**
+   * Ids de los chats más recientes, leídos directo del Store de WhatsApp Web.
+   * No usa getChats(): serializa TODOS los chats y un solo chat roto (ids @lid,
+   * grupos sin metadata) hace fallar la llamada completa.
+   */
+  async _recentChatIds(client, max) {
+    return client.pupPage.evaluate((limit) => {
+      const col = window.require?.('WAWebCollections')?.Chat || window.Store?.Chat;
+      const models = col?.getModelsArray?.() || [];
+      return models
+        .slice()
+        .sort((a, b) => (b.t || 0) - (a.t || 0))
+        .slice(0, limit)
+        .map((c) => ({
+          id: c.id?._serialized ?? c.id?.$1 ?? null,
+          isGroup: !!c.groupMetadata || c.id?.server === 'g.us',
+          unreadCount: c.unreadCount || 0,
+        }))
+        .filter((c) => c.id);
+    }, max);
+  }
+
   async syncRecentChats(businessId, { chats: maxChats = 30, messagesPerChat = 20 } = {}) {
     const client = this._requireClient(businessId);
-    const chats = (await client.getChats())
-      .filter((c) => !c.isGroup || c.unreadCount > 0)
-      .slice(0, maxChats);
+
+    let targets;
+    try {
+      targets = (await this._recentChatIds(client, maxChats * 2))
+        .filter((c) => !c.isGroup || c.unreadCount > 0)
+        .filter((c) => !c.id.endsWith('@newsletter') && c.id !== 'status@broadcast')
+        .slice(0, maxChats);
+    } catch (err) {
+      const e = new Error(`No se pudo leer la lista de chats de WhatsApp (${err.message}).`);
+      e.code = 'SYNC_FAILED';
+      throw e;
+    }
 
     let imported = 0;
-    for (const chat of chats) {
+    let failed = 0;
+    for (const { id } of targets) {
       try {
+        const chat = await client.getChatById(id);
         const messages = await chat.fetchMessages({ limit: messagesPerChat });
         for (const msg of messages) {
           const res = await saveWaMessage(businessId, msg).catch(() => null);
           if (res?.created) imported++;
         }
-      } catch {
-        /* chat sin historial accesible */
+      } catch (err) {
+        failed++;
+        console.warn(`⚠️  No se pudo importar el chat ${id} (${businessId}): ${err.message}`);
       }
     }
-    return { chats: chats.length, imported };
+    console.log(
+      `📥 Sync ${businessId}: ${targets.length} chats, ${imported} mensajes nuevos, ${failed} con error`,
+    );
+    return { chats: targets.length, imported, failed };
   }
 
   // ─── Información ────────────────────────────────────────

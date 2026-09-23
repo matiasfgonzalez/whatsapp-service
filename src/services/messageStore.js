@@ -25,6 +25,23 @@ const ACK_STATUS = {
 
 export const ackToStatus = (ack) => ACK_STATUS[ack] || 'sent';
 
+/**
+ * Id serializado de un mensaje o chat de whatsapp-web.js.
+ * WhatsApp Web 2.3000.104x renombró `_serialized` a `$1` en las claves de mensaje;
+ * se toleran ambas formas y, como último recurso, se arma "fromMe_remote_id".
+ */
+export function serializeId(value) {
+  if (!value) return null;
+  if (typeof value === 'string') return value;
+  if (value._serialized) return value._serialized;
+  if (value.$1) return value.$1;
+  if (value.id && value.remote) {
+    return `${value.fromMe ? 'true' : 'false'}_${serializeId(value.remote)}_${value.id}`;
+  }
+  if (value.user && value.server) return `${value.user}@${value.server}`;
+  return null;
+}
+
 // ── Cache businessId (humano) → { id, userId } ───────────────
 const businessCache = new Map();
 
@@ -145,16 +162,25 @@ async function upsertMessage(where, create, update) {
  * @returns {Promise<{ chat, message, created } | null>}
  */
 export async function saveWaMessage(businessId, msg, { source } = {}) {
-  if (!msg?.id?._serialized) return null;
+  const waMessageId = serializeId(msg?.id);
+  if (!waMessageId) {
+    console.warn(`⚠️  Mensaje sin id descartado (${businessId}, tipo ${msg?.type})`);
+    return null;
+  }
   if (IGNORED_TYPES.has(msg.type)) return null;
-  if (msg.isStatus || msg.from === 'status@broadcast') return null;
+
+  const incoming = !msg.fromMe;
+  const waChatId = serializeId(incoming ? msg.from : msg.to);
+  if (!waChatId) {
+    console.warn(`⚠️  Mensaje ${waMessageId} sin chat descartado (${businessId})`);
+    return null;
+  }
+  if (msg.isStatus || waChatId === 'status@broadcast' || waChatId.endsWith('@newsletter')) {
+    return null;
+  }
 
   const business = await resolveBusiness(businessId);
   if (!business) return null;
-
-  const incoming = !msg.fromMe;
-  const waChatId = incoming ? msg.from : msg.to;
-  if (!waChatId) return null;
 
   const body = msg.body || '';
   const timestamp = msg.timestamp ? new Date(msg.timestamp * 1000) : new Date();
@@ -163,7 +189,7 @@ export async function saveWaMessage(businessId, msg, { source } = {}) {
     where: {
       businessId_waMessageId: {
         businessId: business.id,
-        waMessageId: msg.id._serialized,
+        waMessageId,
       },
     },
     select: { id: true },
@@ -187,13 +213,13 @@ export async function saveWaMessage(businessId, msg, { source } = {}) {
     {
       businessId_waMessageId: {
         businessId: business.id,
-        waMessageId: msg.id._serialized,
+        waMessageId,
       },
     },
     {
       businessId: business.id,
       chatId: chat.id,
-      waMessageId: msg.id._serialized,
+      waMessageId,
       direction: incoming ? 'in' : 'out',
       body,
       type: msg.type || 'chat',
@@ -224,17 +250,18 @@ export async function saveWaMessage(businessId, msg, { source } = {}) {
  */
 export async function updateAck(businessId, msg, ack) {
   const business = await resolveBusiness(businessId);
-  if (!business || !msg?.id?._serialized) return;
+  const waMessageId = serializeId(msg?.id);
+  if (!business || !waMessageId) return;
 
   const status = ackToStatus(ack);
   const result = await prisma.message.updateMany({
-    where: { businessId: business.id, waMessageId: msg.id._serialized },
+    where: { businessId: business.id, waMessageId },
     data: { status },
   });
 
   if (result.count > 0) {
     bus.publish('message.status', businessId, {
-      waMessageId: msg.id._serialized,
+      waMessageId,
       status,
       userId: business.userId,
     });

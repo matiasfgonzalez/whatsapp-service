@@ -49,6 +49,8 @@ WORKDIR /usr/src/app
 # ─── 3. Instalar dependencias de Node.js ───
 # Copiamos primero package.json y package-lock.json para aprovechar la caché de Docker
 COPY package*.json ./
+# Parches sobre dependencias (patch-package se ejecuta en postinstall)
+COPY patches ./patches
 RUN npm ci
 
 # ─── 4. Generar el cliente de Prisma ───

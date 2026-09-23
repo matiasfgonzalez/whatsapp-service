@@ -24,6 +24,14 @@ import { startScheduler, stopScheduler } from './services/scheduler.js';
 
 const app = express();
 
+// Detrás de un proxy (el dashboard, Render, nginx) la IP real viene en X-Forwarded-For.
+// Por defecto se confía en 1 salto; configurable con TRUST_PROXY (número, lista o "false").
+const trustProxy = process.env.TRUST_PROXY ?? '1';
+app.set(
+  'trust proxy',
+  trustProxy === 'false' ? false : /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy,
+);
+
 // ─── Seguridad ───────────────────────────────────────────
 app.use(helmet());
 
