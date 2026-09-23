@@ -106,6 +106,8 @@ model Message {
   // Origen del mensaje saliente: dashboard | api | automation | schedule | phone
   source        String?
   author        String? // en grupos: quién lo envió
+  authorName    String?  @map("author_name") // en grupos: nombre de quien escribió
+  authorPhone   String?  @map("author_phone") // en grupos: su número (si WhatsApp lo informa)
   timestamp     DateTime @default(now())
   createdAt     DateTime @default(now()) @map("created_at")
 

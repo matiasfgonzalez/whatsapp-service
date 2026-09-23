@@ -171,9 +171,11 @@ async function touchChat(
   business,
   waChatId,
   info,
-  { body, type, timestamp, incoming, duration, filename },
+  { body, type, timestamp, incoming, duration, filename, authorName },
 ) {
-  const preview = previewOf(body, type, { duration, filename });
+  const text = previewOf(body, type, { duration, filename });
+  // En grupos, como en WhatsApp: "Juan: hola"
+  const preview = authorName ? previewOf(`${authorName}: ${text}`, 'chat') : text;
   return prisma.chat.upsert({
     where: {
       businessId_waChatId: { businessId: business.id, waChatId },
@@ -218,6 +220,32 @@ async function upsertMessage(where, create, update) {
  *
  * @returns {Promise<{ chat, message, created } | null>}
  */
+/**
+ * Quién escribió un mensaje entrante de un grupo: id (traducido de @lid al número
+ * si se puede), número y nombre. En chats individuales devuelve todo en null.
+ */
+async function describeAuthor(msg, waChatId, resolveChatId) {
+  const none = { author: null, authorName: null, authorPhone: null };
+  if (msg.fromMe || !waChatId.endsWith('@g.us')) return none;
+
+  const rawAuthor = serializeId(msg.author) || serializeId(msg._data?.author);
+  if (!rawAuthor) return none;
+  const author = resolveChatId ? await resolveChatId(rawAuthor).catch(() => rawAuthor) : rawAuthor;
+  const authorPhone = author.endsWith('@c.us') ? author.split('@')[0] : null;
+
+  // Nombre: agenda > perfil de WhatsApp (pushname / notifyName)
+  let authorName = null;
+  try {
+    const contact = await msg.getContact();
+    authorName = contact?.name || contact?.pushname || null;
+  } catch {
+    /* se usa notifyName */
+  }
+  authorName ||= msg._data?.notifyName || null;
+
+  return { author, authorName, authorPhone };
+}
+
 /**
  * Parte única del id de un mensaje de WhatsApp ("fromMe_remote_ID[_participant]").
  * El mismo mensaje puede llegar con remote "@lid" o con el número "@c.us";
@@ -291,8 +319,14 @@ export async function saveWaMessage(
         waMessageId,
       },
     },
-    select: { id: true },
+    select: { id: true, authorName: true },
   });
+
+  const authorInfo = await describeAuthor(msg, waChatId, resolveChatId);
+  // Mensajes guardados antes de registrar autores: completarlos al reimportar
+  if (existing && !existing.authorName && authorInfo.authorName) {
+    await prisma.message.update({ where: { id: existing.id }, data: authorInfo });
+  }
 
   // ¿Ya está guardado con el otro formato de id (@lid / @c.us)?
   if (!existing) {
@@ -303,11 +337,12 @@ export async function saveWaMessage(
       knownChat &&
       (await findSibling(knownChat.id, waMessageId, incoming ? 'in' : 'out'));
     if (sibling) {
-      const message = source
-        ? await prisma.message.update({
-            where: { id: sibling.id },
-            data: { source },
-          })
+      const patch = {
+        ...(source && { source }),
+        ...(!sibling.authorName && authorInfo.authorName && authorInfo),
+      };
+      const message = Object.keys(patch).length
+        ? await prisma.message.update({ where: { id: sibling.id }, data: patch })
         : sibling;
       return { chat: knownChat, message, created: false };
     }
@@ -325,6 +360,7 @@ export async function saveWaMessage(
         incoming,
         duration: content.mediaDuration,
         filename: content.mediaName,
+        authorName: authorInfo.authorName,
       });
 
   if (!chat) return null;
@@ -346,7 +382,7 @@ export async function saveWaMessage(
       hasMedia: !!msg.hasMedia,
       status: incoming ? 'received' : ackToStatus(msg.ack),
       source: incoming ? null : source || 'phone',
-      author: msg.author || null,
+      ...authorInfo,
       timestamp,
     },
     // Si ya existía, solo completar el origen cuando nos lo indican
