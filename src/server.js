@@ -21,10 +21,12 @@ import statsRoutes from './routes/statsRoutes.js';
 import auditRoutes from './routes/auditRoutes.js';
 import eventRoutes from './routes/eventRoutes.js';
 import tagRoutes from './routes/tagRoutes.js';
+import webhookRoutes from './routes/webhookRoutes.js';
 import { startAutomationEngine } from './services/automationEngine.js';
 import { startScheduler, stopScheduler } from './services/scheduler.js';
 import { getConfigWarnings } from './lib/config.js';
 import { startMediaRetention, stopMediaRetention } from './services/mediaStore.js';
+import { startWebhooks, stopWebhooks } from './services/webhooks.js';
 
 const app = express();
 
@@ -114,6 +116,7 @@ app.use('/api/v1/scheduled', ...authed, scheduleRoutes);
 app.use('/api/v1/stats', ...authed, statsRoutes);
 app.use('/api/v1/audit-logs', ...authed, auditRoutes);
 app.use('/api/v1/tags', ...authed, tagRoutes);
+app.use('/api/v1/webhooks', ...authed, webhookRoutes);
 app.use('/api/v1/events', authApiKeyOrClerk, eventRoutes);
 
 // Mantener ruta legacy por compatibilidad (solo API Key)
@@ -145,6 +148,7 @@ const server = app.listen(PORT, () => {
   startAutomationEngine();
   startScheduler();
   startMediaRetention();
+  startWebhooks();
   // Reabrir sesiones con autenticación guardada (no bloquea el arranque)
   whatsappManager
     .restoreSessions()
@@ -156,6 +160,7 @@ const shutdown = async (signal) => {
   console.log(`\n🛑 ${signal} recibido. Cerrando sesiones...`);
   stopScheduler();
   stopMediaRetention();
+  stopWebhooks();
   await whatsappManager.destroyAll();
   await prisma.$disconnect();
   server.close(() => {

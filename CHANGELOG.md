@@ -22,6 +22,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- Webhooks salientes (`/api/v1/webhooks`): eventos `message.received`, `message.sent`, `message.status`, `session.status`; firma `X-Centralita-Signature` (HMAC-SHA256 con timestamp); cola persistente con reintentos (30 s → 6 h), desactivación automática tras 20 fallas seguidas, prueba (`ping`), historial de entregas y reenvío, rotación de secreto (guardado cifrado). Protección SSRF: sin redirecciones y sin destinos en la red interna, validado al guardar y al conectar. Migración `20261213164756_webhooks`.
 - Mensajes programados que se repiten: `recurrence` (diario, días hábiles, semanal, mensual), `recurrenceUntil`, `timeZone`; el scheduler encola la próxima ocurrencia en la misma transacción al enviar o fallar; `POST /scheduled/:id/skip`. Migración `20261213163900_scheduled_recurrence`.
 - Mini-CRM: etiquetas por usuario (`/tags`, colores, nombre único sin distinguir mayúsculas), `PUT /chats/:id/tags`, filtro `?tag=` en `GET /chats` y notas internas por conversación (`/chats/:id/notes`). Migración `20261213162459_chat_tags_notes`.
 - Envío de adjuntos: `POST /chats/:id/attachments` (multipart: `file`, `caption?`, `replyTo?`), límite `MEDIA_UPLOAD_MAX_MB`; el archivo queda guardado al enviarlo. (`29f3115`)

@@ -27,6 +27,7 @@ model User {
   templates  Template[]
   tags       Tag[]
   chatNotes  ChatNote[]
+  webhooks   Webhook[]
 
   @@map("users")
 }
@@ -53,6 +54,7 @@ model Business {
   messages          Message[]
   autoReplyRules    AutoReplyRule[]
   scheduledMessages ScheduledMessage[]
+  webhooks          Webhook[]
 
   @@index([userId])
   @@map("businesses")
@@ -288,4 +290,54 @@ model ChatNote {
 
   @@index([chatId, createdAt])
   @@map("chat_notes")
+}
+
+// ─── Webhooks salientes ──────────────────────────────────
+model Webhook {
+  id              String    @id @default(uuid())
+  userId          String    @map("user_id")
+  // null = todas las líneas del usuario
+  businessId      String?   @map("business_id")
+  url             String
+  description     String?
+  // Eventos suscriptos: message.received, message.sent, message.status, session.status
+  events          String[]
+  secretEncrypted String    @map("secret_encrypted") // AES-256-GCM (ver lib/apiKeyHash.js)
+  secretHint      String    @map("secret_hint")
+  active          Boolean   @default(true)
+  // Fallas definitivas seguidas; al llegar al límite se desactiva solo
+  failureCount    Int       @default(0) @map("failure_count")
+  disabledReason  String?   @map("disabled_reason")
+  lastDeliveryAt  DateTime? @map("last_delivery_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  business   Business?         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  deliveries WebhookDelivery[]
+
+  @@index([userId])
+  @@map("webhooks")
+}
+
+model WebhookDelivery {
+  id             String    @id @default(uuid())
+  webhookId      String    @map("webhook_id")
+  event          String
+  payload        Json
+  // pending | sending | success | failed
+  status         String    @default("pending")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now()) @map("next_attempt_at")
+  responseStatus Int?      @map("response_status")
+  error          String?
+  durationMs     Int?      @map("duration_ms")
+  deliveredAt    DateTime? @map("delivered_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  webhook Webhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([webhookId, createdAt])
+  @@map("webhook_deliveries")
 }

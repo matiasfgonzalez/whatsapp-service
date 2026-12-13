@@ -674,6 +674,43 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `GET`    | `/api/v1/audit-logs`         | Auditoría `?page=&limit=&action=` |
 | `GET`    | `/api/v1/events`             | **Server-Sent Events**: `session.status`, `message.new`, `message.status`, `chat.updated` |
 
+**Webhooks salientes (`/api/v1/webhooks`)** — POST firmado a tu URL ante cada evento.
+
+| Método   | Ruta | Descripción |
+| -------- | ---- | ----------- |
+| `GET`    | `/` | Webhooks + lista de eventos disponibles |
+| `POST`   | `/` | `{ url, events[], businessId?, description? }` → devuelve `secret` **una sola vez** (máx. 10) |
+| `PATCH`  | `/:id` | `{ url?, events?, businessId?, description?, active? }` |
+| `DELETE` | `/:id` | Eliminar |
+| `POST`   | `/:id/rotate-secret` | Nuevo secreto (el anterior deja de valer) |
+| `POST`   | `/:id/test` | Envía un `ping` y devuelve el resultado |
+| `GET`    | `/:id/deliveries` | Últimas 50 entregas `?status=failed&payload=1` |
+| `POST`   | `/:id/deliveries/:deliveryId/redeliver` | Reenviar una entrega |
+
+Eventos: `message.received`, `message.sent`, `message.status`, `session.status` (y `ping` en las pruebas). Cuerpo:
+
+```json
+{ "id": "uuid de la entrega", "event": "message.received", "createdAt": "ISO", "businessId": "mi-negocio",
+  "data": { "message": { "id": "…", "direction": "in", "type": "chat", "body": "Hola", "timestamp": "…" },
+            "chat": { "id": "…", "waChatId": "5491112345678@c.us", "name": "Ana", "phone": "5491112345678" } } }
+```
+
+Cabeceras: `X-Centralita-Event`, `X-Centralita-Delivery` (usala para descartar duplicados) y
+`X-Centralita-Signature: t=<unix>,v1=<hex>`, donde `v1 = HMAC-SHA256(secret, "<t>.<cuerpo crudo>")`.
+Verificación en Node:
+
+```js
+const [t, v1] = header.split(',').map((p) => p.split('=')[1]);
+const ok = Math.abs(Date.now() / 1000 - Number(t)) < 300 &&
+  crypto.timingSafeEqual(Buffer.from(v1, 'hex'),
+    crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest());
+```
+
+Respondé `2xx` en menos de 10 s. Si falla se reintenta (30 s, 2 min, 10 min, 1 h, 6 h); los `4xx`
+(salvo 408/429) no se reintentan. Tras 20 entregas fallidas seguidas el webhook se desactiva solo.
+No se siguen redirecciones ni se permiten URLs de la red interna (`WEBHOOK_ALLOW_PRIVATE=true` solo para pruebas locales).
+Las entregas se guardan 30 días.
+
 ### Reglas de negocio importantes
 
 - **Anti-ban:** cada sesión envía de a un mensaje por vez, con una pausa mínima
