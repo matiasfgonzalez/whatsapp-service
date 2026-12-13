@@ -1,0 +1,24 @@
+# Changelog — whatsapp-service
+
+Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en AAAA-MM-DD.
+
+## [Sin publicar] — 2026-12-13
+
+### Seguridad
+- Adjuntos: solo una lista cerrada de MIME (JPEG/PNG/WebP/GIF, audio y video comunes) se sirve inline; el resto se entrega como `application/octet-stream` con `attachment`, `nosniff` y `CSP: sandbox`. Cierra XSS almacenado vía SVG recibido por WhatsApp. (`57958d9`)
+- Reglas `regex`: evaluación con timeout de 50 ms en contexto `vm` y texto truncado a 1000 caracteres; se rechazan al guardar patrones con backtracking catastrófico (ReDoS). (`57958d9`)
+- Rate limit en dos niveles: por IP (holgado, excluye `/health` y SSE) y por usuario autenticado. (`57958d9`)
+- Avisos de configuración insegura al arrancar y conteo en `/health` (`warnings`). (`57958d9`)
+- `authClerk`: token vacío o inválido → 401. (`57958d9`)
+
+### Corregido
+- Respuestas automáticas: cola por conversación; ya no se envían respuestas dobles si el contacto manda varios mensajes seguidos. (`57958d9`)
+- Respuestas automáticas y programadas no marcan el chat como leído. (`d8517ea`)
+- Borrar una línea desactiva sus reglas. Las reglas de líneas borradas no se pueden editar. (`d8517ea`, `57958d9`)
+- `POST /api-keys` con una clave desactivada ya no devuelve 500. (`d8517ea`)
+- Conteo de no leídos por línea excluye archivados; `logout` devuelve el código correcto; `PATCH` vacíos → 400; validación de zona horaria IANA. (`d8517ea`, `57958d9`)
+- Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
+
+### Agregado
+- Variables `{{nombre}}`, `{{telefono}}`, `{{fecha}}`, `{{hora}}` se completan al enviar desde cualquier canal, con fecha/hora en la zona del negocio. (`04ef600`)
+- Suite de tests (`npm test`, `node --test`, 25 tests) y `npm run check`. (`f520390`)
