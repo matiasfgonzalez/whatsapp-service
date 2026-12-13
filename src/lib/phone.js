@@ -24,15 +24,23 @@ export function isWaChatId(value) {
  * @param {string} text
  * @param {{ name?: string|null, phone?: string|null }} ctx
  */
+const TEMPLATE_TZ = process.env.DEFAULT_TIMEZONE || 'America/Argentina/Buenos_Aires';
+
+/** ¿El texto tiene alguna variable {{...}} para completar? */
+export const hasTemplateVars = (text) =>
+  typeof text === 'string' && /\{\{\s*\w+\s*\}\}/.test(text);
+
 export function renderTemplate(text, ctx = {}) {
-  const now = new Date();
+  const now = ctx.now || new Date();
+  // Fecha y hora del negocio, no del servidor (que suele correr en UTC)
+  const timeZone = ctx.timeZone || TEMPLATE_TZ;
   const vars = {
     nombre: ctx.name || '',
     name: ctx.name || '',
     telefono: ctx.phone || '',
     phone: ctx.phone || '',
-    fecha: now.toLocaleDateString('es-AR'),
-    hora: now.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }),
+    fecha: now.toLocaleDateString('es-AR', { timeZone }),
+    hora: now.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone }),
   };
   return text.replaceAll(/\{\{\s*(\w+)\s*\}\}/g, (match, key) =>
     key.toLowerCase() in vars ? vars[key.toLowerCase()] : match,

@@ -26,3 +26,19 @@ test('renderTemplate reemplaza variables conocidas y deja las desconocidas', () 
   assert.match(renderTemplate('{{fecha}} {{hora}}'), /^\d{1,2}\/\d{1,2}\/\d{4} \d{2}:\d{2}/);
   assert.equal(renderTemplate('Hola {{NOMBRE}}', {}), 'Hola ');
 });
+
+test('renderTemplate usa la zona horaria del negocio, no la del servidor', () => {
+  // 02:30 UTC del 15/12 = 23:30 del 14/12 en Buenos Aires
+  const out = renderTemplate('{{fecha}} {{hora}}', {
+    now: new Date('2026-12-15T02:30:00Z'),
+    timeZone: 'America/Argentina/Buenos_Aires',
+  });
+  assert.equal(out, '14/12/2026 23:30');
+});
+
+test('hasTemplateVars', async () => {
+  const { hasTemplateVars } = await import('../src/lib/phone.js');
+  assert.equal(hasTemplateVars('Hola {{ nombre }}'), true);
+  assert.equal(hasTemplateVars('Hola {nombre}'), false);
+  assert.equal(hasTemplateVars(undefined), false);
+});

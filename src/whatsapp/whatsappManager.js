@@ -4,7 +4,7 @@ import pkg from 'whatsapp-web.js';
 import qrcode from 'qrcode';
 import prisma from '../lib/prisma.js';
 import bus from '../lib/events.js';
-import { normalizePhone, isWaChatId } from '../lib/phone.js';
+import { normalizePhone, isWaChatId, hasTemplateVars, renderTemplate } from '../lib/phone.js';
 import {
   saveWaMessage,
   updateAck,
@@ -473,6 +473,8 @@ class WhatsAppManager {
   async sendMessage(businessId, to, message, { source = 'api', quotedMessageId } = {}) {
     const client = this._requireClient(businessId);
     const chatId = await this.resolveChatId(businessId, to);
+    // Plantillas: {{nombre}}, {{telefono}}, {{fecha}} y {{hora}} se completan al enviar
+    if (hasTemplateVars(message)) message = await this._renderForChat(businessId, chatId, message);
 
     return this._enqueue(businessId, async () => {
       const release =
@@ -502,6 +504,21 @@ class WhatsAppManager {
         if (release) setTimeout(release, 10_000).unref?.();
       }
     });
+  }
+
+  /** Completa las variables de plantilla con los datos del contacto, si se conoce. */
+  async _renderForChat(businessId, chatId, text) {
+    const business = await resolveBusiness(businessId);
+    const chat = business
+      ? await prisma.chat
+          .findUnique({
+            where: { businessId_waChatId: { businessId: business.id, waChatId: chatId } },
+            select: { name: true, phone: true },
+          })
+          .catch(() => null)
+      : null;
+    const phone = chat?.phone || (chatId.endsWith('@c.us') ? chatId.split('@')[0] : null);
+    return renderTemplate(text, { name: chat?.name, phone });
   }
 
   /**
