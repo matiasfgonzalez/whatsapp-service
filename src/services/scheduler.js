@@ -9,8 +9,20 @@ const RETRY_DELAY_MS = 5 * 60 * 1000;
 // Errores transitorios: vale la pena reintentar más tarde
 const RETRYABLE = new Set(['SESSION_NOT_FOUND', 'SESSION_NOT_CONNECTED']);
 
+// Estados en los que la línea está arrancando: se espera sin gastar intentos
+const STARTING = new Set(['initializing', 'connecting']);
+// Tras reiniciar el servidor, las sesiones tardan en restaurarse
+const STARTUP_GRACE_MS = 2 * 60 * 1000;
+
 let timer = null;
 let running = false;
+let startedAt = 0;
+
+/** ¿Conviene esperar al próximo tick en vez de intentar el envío? */
+export function shouldWait(status, msSinceStart) {
+  if (STARTING.has(status)) return true;
+  return status === 'not_found' && msSinceStart < STARTUP_GRACE_MS;
+}
 
 async function processDue() {
   if (running) return;
@@ -24,6 +36,12 @@ async function processDue() {
     });
 
     for (const item of due) {
+      if (
+        item.business.active &&
+        shouldWait(whatsappManager.getSessionStatus(item.business.businessId), Date.now() - startedAt)
+      ) {
+        continue;
+      }
       // Reclamar el item de forma atómica (evita doble envío si hay varias instancias)
       const claimed = await prisma.scheduledMessage.updateMany({
         where: { id: item.id, status: 'pending' },
@@ -71,9 +89,13 @@ async function processDue() {
 
 export function startScheduler() {
   if (timer) return;
-  // Items que quedaron "processing" por un reinicio vuelven a la cola
+  startedAt = Date.now();
+  // Items que quedaron "processing" por un reinicio vuelven a la cola sin perder el intento
   prisma.scheduledMessage
-    .updateMany({ where: { status: 'processing' }, data: { status: 'pending' } })
+    .updateMany({
+      where: { status: 'processing' },
+      data: { status: 'pending', attempts: { decrement: 1 } },
+    })
     .catch(() => {});
   timer = setInterval(processDue, TICK_MS);
   console.log('⏰ Scheduler de mensajes programados activo');

@@ -43,15 +43,17 @@ router.post('/', async (req, res) => {
       });
     }
 
-    // Crear nueva API Key
+    // Crear nueva API Key (o reemplazar una desactivada: userId es único)
     const newKey = generateApiKey();
-    const apiKey = await prisma.apiKey.create({
-      data: {
-        keyHash: hashApiKey(newKey),
-        keyHint: getKeyHint(newKey),
-        keyEncrypted: encryptApiKey(newKey),
-        userId: user.id,
-      },
+    const keyData = {
+      keyHash: hashApiKey(newKey),
+      keyHint: getKeyHint(newKey),
+      keyEncrypted: encryptApiKey(newKey),
+    };
+    const apiKey = await prisma.apiKey.upsert({
+      where: { userId: user.id },
+      update: { ...keyData, active: true, lastUsed: null, createdAt: new Date() },
+      create: { ...keyData, userId: user.id },
     });
 
     // Audit log

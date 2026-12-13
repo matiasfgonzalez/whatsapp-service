@@ -11,6 +11,7 @@ import {
   recordFailedOutgoing,
   resolveBusiness,
   mergeLidChats,
+  markAutomatedSend,
 } from '../services/messageStore.js';
 import { EAGER_TYPES, downloadAndStore, hasCachedFile } from '../services/mediaStore.js';
 
@@ -317,7 +318,9 @@ class WhatsAppManager {
 
     if (!client) {
       this.state.delete(businessId);
-      throw new Error('Sesión no encontrada');
+      const err = new Error('La línea no está iniciada');
+      err.code = 'SESSION_NOT_FOUND';
+      throw err;
     }
 
     try {
@@ -472,6 +475,10 @@ class WhatsAppManager {
     const chatId = await this.resolveChatId(businessId, to);
 
     return this._enqueue(businessId, async () => {
+      const release =
+        source === 'automation' || source === 'schedule'
+          ? markAutomatedSend(businessId, chatId)
+          : null;
       try {
         const result = await client.sendMessage(chatId, message, {
           ...(quotedMessageId && { quotedMessageId }),
@@ -490,6 +497,9 @@ class WhatsAppManager {
           () => {},
         );
         throw err;
+      } finally {
+        // Margen para un `message_create` que llegue tarde
+        if (release) setTimeout(release, 10_000).unref?.();
       }
     });
   }

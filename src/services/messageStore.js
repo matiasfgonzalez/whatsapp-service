@@ -167,11 +167,41 @@ async function describeChat(msg, waChatId) {
 /**
  * Crea o actualiza un chat y le aplica el último mensaje.
  */
+// Envíos que no hizo una persona: no deben marcar la conversación como atendida
+const AUTOMATED_SOURCES = new Set(['automation', 'schedule']);
+
+// Envíos automáticos en curso por chat. `message_create` puede llegar antes que la
+// respuesta de sendMessage() (que trae el origen), así que se anotan antes de enviar.
+const pendingAutomated = new Map();
+const automatedKey = (businessId, waChatId) => `${businessId}|${waChatId}`;
+
+/**
+ * Anota que se está por enviar un mensaje automático a un chat.
+ * @returns {() => void} función para liberar la marca
+ */
+export function markAutomatedSend(businessId, waChatId) {
+  const key = automatedKey(businessId, waChatId);
+  pendingAutomated.set(key, (pendingAutomated.get(key) || 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const n = (pendingAutomated.get(key) || 1) - 1;
+    if (n > 0) pendingAutomated.set(key, n);
+    else pendingAutomated.delete(key);
+  };
+}
+
+export function isAutomatedOutgoing(businessId, waChatIds, source) {
+  if (source) return AUTOMATED_SOURCES.has(source);
+  return waChatIds.some((id) => id && pendingAutomated.has(automatedKey(businessId, id)));
+}
+
 async function touchChat(
   business,
   waChatId,
   info,
-  { body, type, timestamp, incoming, duration, filename, authorName },
+  { body, type, timestamp, incoming, automated, duration, filename, authorName },
 ) {
   const text = previewOf(body, type, { duration, filename });
   // En grupos, como en WhatsApp: "Juan: hola"
@@ -196,7 +226,13 @@ async function touchChat(
       lastMessageAt: timestamp,
       lastMessage: preview,
       archived: false,
-      ...(incoming ? { unreadCount: { increment: 1 } } : { unreadCount: 0 }), // si respondimos, la conversación se considera leída
+      // Si respondió una persona, la conversación se considera leída.
+      // Las respuestas automáticas y programadas no: el cliente sigue esperando a alguien.
+      ...(incoming
+        ? { unreadCount: { increment: 1 } }
+        : automated
+          ? {}
+          : { unreadCount: 0 }),
     },
   });
 }
@@ -358,6 +394,7 @@ export async function saveWaMessage(
         type: msg.type,
         timestamp,
         incoming,
+        automated: !incoming && isAutomatedOutgoing(businessId, [rawChatId, waChatId], source),
         duration: content.mediaDuration,
         filename: content.mediaName,
         authorName: authorInfo.authorName,

@@ -264,7 +264,7 @@ router.post('/logout', ownsBody, async (req, res) => {
     await audit(req, 'session.logout', businessId);
     res.json(result);
   } catch (err) {
-    res.status(404).json({ error: err.message });
+    sendManagerError(res, err);
   }
 });
 
@@ -300,7 +300,7 @@ router.get('/businesses', async (req, res) => {
       }),
       prisma.chat.groupBy({
         by: ['businessId'],
-        where: { businessId: { in: ids }, unreadCount: { gt: 0 } },
+        where: { businessId: { in: ids }, unreadCount: { gt: 0 }, archived: false },
         _count: { _all: true },
       }),
     ]);
@@ -348,10 +348,12 @@ router.get('/businesses/:businessId', ownsParam, (req, res) => {
   });
 });
 
-const patchBusinessSchema = z.object({
-  name: z.string().trim().min(1).max(100).optional(),
-  automationsEnabled: z.boolean().optional(),
-});
+const patchBusinessSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100).optional(),
+    automationsEnabled: z.boolean().optional(),
+  })
+  .refine((d) => Object.keys(d).length > 0, 'No hay cambios para guardar');
 
 /**
  * PATCH /businesses/:businessId — Renombrar o activar/pausar automatizaciones
@@ -384,11 +386,18 @@ router.delete('/businesses/:businessId', ownsParam, async (req, res) => {
     await deactivateBusiness(businessId, req.user.id);
     invalidateBusinessCache(businessId);
 
-    // Cancelar mensajes programados pendientes de esta sesión
-    await prisma.scheduledMessage.updateMany({
-      where: { businessId: req.business.id, status: 'pending' },
-      data: { status: 'cancelled', error: 'La sesión fue eliminada' },
-    });
+    // Cancelar mensajes programados pendientes y apagar las reglas de esta sesión
+    // (si se vuelve a crear con el mismo ID, el historial vuelve pero las reglas quedan pausadas)
+    await prisma.$transaction([
+      prisma.scheduledMessage.updateMany({
+        where: { businessId: req.business.id, status: 'pending' },
+        data: { status: 'cancelled', error: 'La sesión fue eliminada' },
+      }),
+      prisma.autoReplyRule.updateMany({
+        where: { businessId: req.business.id, active: true },
+        data: { active: false },
+      }),
+    ]);
 
     await audit(req, 'business.delete', businessId);
     res.json({ message: `Sesión "${businessId}" eliminada` });
