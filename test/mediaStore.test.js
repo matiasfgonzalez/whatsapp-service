@@ -43,3 +43,25 @@ test('absoluteMediaPath bloquea rutas fuera de MEDIA_DIR', () => {
   assert.throws(() => absoluteMediaPath('../../etc/passwd'));
   assert.throws(() => absoluteMediaPath(''));
 });
+
+test('safeFilename quita rutas y caracteres peligrosos', async () => {
+  const { safeFilename } = await import('../src/services/mediaStore.js');
+  assert.equal(safeFilename('../../etc/passwd'), 'passwd');
+  assert.equal(safeFilename('C:\\Users\\x\\foto ñ.jpg'), 'foto ñ.jpg');
+  assert.equal(safeFilename('a<b>:c|d?.pdf'), 'abcd.pdf');
+  assert.equal(safeFilename(''), 'archivo');
+  assert.equal(safeFilename('..'), 'archivo');
+  const long = safeFilename(`${'x'.repeat(300)}.docx`);
+  assert.equal(long.length, 120);
+  assert.ok(long.endsWith('.docx'));
+});
+
+test('sendModeFor: foto/video/audio nativos, el resto como documento', async () => {
+  const { sendModeFor } = await import('../src/services/mediaStore.js');
+  assert.deepEqual(sendModeFor('image/jpeg'), { asDocument: false, kind: 'image' });
+  assert.deepEqual(sendModeFor('video/mp4'), { asDocument: false, kind: 'video' });
+  assert.deepEqual(sendModeFor('audio/ogg; codecs=opus'), { asDocument: false, kind: 'audio' });
+  assert.deepEqual(sendModeFor('application/pdf'), { asDocument: true, kind: 'document' });
+  assert.deepEqual(sendModeFor('image/svg+xml'), { asDocument: true, kind: 'document' });
+  assert.deepEqual(sendModeFor(''), { asDocument: true, kind: 'document' });
+});

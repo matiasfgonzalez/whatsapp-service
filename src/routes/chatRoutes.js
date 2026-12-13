@@ -5,7 +5,12 @@ import whatsappManager from '../whatsapp/whatsappManager.js';
 import { markChatRead, messageKeyId } from '../services/messageStore.js';
 import bus from '../lib/events.js';
 import path from 'path';
-import { absoluteMediaPath } from '../services/mediaStore.js';
+import multer from 'multer';
+import {
+  absoluteMediaPath,
+  safeFilename,
+  UPLOAD_MAX_BYTES,
+} from '../services/mediaStore.js';
 import {
   sendManagerError,
   sendValidationError,
@@ -211,6 +216,86 @@ const sendSchema = z.object({
   // replyTo: id interno del mensaje a citar (dashboard). quotedMessageId: id de WhatsApp (API)
   replyTo: z.string().uuid('replyTo inválido').optional(),
   quotedMessageId: z.string().max(200).optional(),
+});
+
+// Archivos en memoria (se guardan en MEDIA_DIR después de enviarlos)
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: UPLOAD_MAX_BYTES, files: 1, fields: 5, fieldSize: 8 * 1024 },
+});
+
+const attachmentSchema = z.object({
+  caption: z.string().trim().max(1024, 'El texto no puede superar 1024 caracteres').optional(),
+  replyTo: z.string().uuid('replyTo inválido').optional(),
+});
+
+/**
+ * Carga un único archivo (campo "file") y traduce los errores de multer a respuestas claras.
+ */
+function receiveFile(req, res, next) {
+  upload.single('file')(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({
+        error: `El archivo supera ${Math.round(UPLOAD_MAX_BYTES / 1024 / 1024)} MB`,
+        code: 'MEDIA_TOO_LARGE',
+      });
+    }
+    return res.status(400).json({ error: 'No se pudo leer el archivo', code: 'VALIDATION' });
+  });
+}
+
+/**
+ * POST /chats/:chatId/attachments — Enviar un archivo (multipart/form-data)
+ * Campos: file (obligatorio), caption?, replyTo? (id interno de un mensaje del chat)
+ */
+router.post('/:chatId/attachments', receiveFile, async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  if (!req.file?.buffer?.length) {
+    return res.status(400).json({ error: 'Falta el archivo', code: 'VALIDATION' });
+  }
+
+  const parsed = attachmentSchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+
+  let quotedMessageId;
+  if (parsed.data.replyTo) {
+    const target = await prisma.message.findFirst({
+      where: { id: parsed.data.replyTo, chatId: chat.id },
+      select: { waMessageId: true },
+    });
+    if (!target?.waMessageId) {
+      return res
+        .status(404)
+        .json({ error: 'No se puede responder a ese mensaje', code: 'QUOTE_NOT_FOUND' });
+    }
+    quotedMessageId = target.waMessageId;
+  }
+
+  // multer entrega el nombre en latin1: se recupera el UTF-8 original (acentos, ñ)
+  const originalName = Buffer.from(req.file.originalname || '', 'latin1').toString('utf8');
+  const file = {
+    buffer: req.file.buffer,
+    mimetype: req.file.mimetype || 'application/octet-stream',
+    filename: safeFilename(originalName),
+  };
+
+  try {
+    const data = await whatsappManager.sendMedia(chat.business.businessId, chat.waChatId, file, {
+      caption: parsed.data.caption || undefined,
+      source: requestSource(req),
+      quotedMessageId,
+    });
+    await audit(req, 'message.send', chat.business.businessId, {
+      to: chat.phone || chat.waChatId,
+      attachment: file.filename,
+      size: file.buffer.length,
+    });
+    res.status(201).json({ success: true, data });
+  } catch (err) {
+    sendManagerError(res, err);
+  }
 });
 
 /**

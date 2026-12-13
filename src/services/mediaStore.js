@@ -49,6 +49,72 @@ function extensionFor(mime, filename) {
   return EXT_BY_MIME[base] || base.split('/')[1]?.replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin';
 }
 
+/**
+ * Guarda en disco el archivo de un mensaje (descargado o subido desde el panel)
+ * y registra la ruta en la base.
+ */
+export async function storeMediaBuffer(message, buffer, mimetype, filename) {
+  const relative = path.join(message.businessId, `${message.id}.${extensionFor(mimetype, filename)}`);
+  const abs = absoluteMediaPath(relative);
+  await fs.promises.mkdir(path.dirname(abs), { recursive: true });
+  await fs.promises.writeFile(abs, buffer);
+
+  return prisma.message.update({
+    where: { id: message.id },
+    data: {
+      mediaFile: relative,
+      mediaMime: mimetype || message.mediaMime,
+      mediaName: filename || message.mediaName,
+      mediaSize: buffer.length,
+    },
+  });
+}
+
+// ─── Envío de adjuntos ────────────────────────────────────
+
+// Tamaño máximo de un archivo enviado desde el panel (WhatsApp corta en 16 MB las
+// fotos, videos y audios; los documentos admiten más).
+export const UPLOAD_MAX_BYTES = Number(process.env.MEDIA_UPLOAD_MAX_MB || 16) * 1024 * 1024;
+
+// Formatos que WhatsApp muestra como foto / video / audio. El resto va como documento.
+const SEND_AS_MEDIA = new Set([
+  'image/jpeg',
+  'image/png',
+  'video/mp4',
+  'video/3gpp',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/aac',
+  'audio/amr',
+]);
+
+/**
+ * Nombre de archivo seguro para mostrar y guardar: sin rutas, sin caracteres de
+ * control y con largo acotado.
+ */
+export function safeFilename(name) {
+  const base = String(name || '')
+    .split(/[\\/]/)
+    .pop()
+    .replaceAll(/[\u0000-\u001f\u007f<>:"|?*]/g, '')
+    .trim();
+  if (!base || base === '.' || base === '..') return 'archivo';
+  if (base.length <= 120) return base;
+  const ext = path.extname(base).slice(0, 12);
+  return base.slice(0, 120 - ext.length) + ext;
+}
+
+/**
+ * Cómo mandar un archivo según su tipo.
+ * @returns {{ asDocument: boolean, kind: 'image'|'video'|'audio'|'document' }}
+ */
+export function sendModeFor(mimetype) {
+  const mime = String(mimetype || '').split(';')[0].trim().toLowerCase();
+  if (!SEND_AS_MEDIA.has(mime)) return { asDocument: true, kind: 'document' };
+  return { asDocument: false, kind: mime.split('/')[0] };
+}
+
 export function absoluteMediaPath(relative) {
   const abs = path.resolve(MEDIA_DIR, relative);
   // Defensa ante rutas manipuladas: siempre dentro de MEDIA_DIR
@@ -97,24 +163,7 @@ export function downloadAndStore(message, waMsg) {
     if (buffer.length > MAX_BYTES) {
       throw mediaError('MEDIA_TOO_LARGE', 'El archivo supera el tamaño máximo permitido.');
     }
-
-    const relative = path.join(
-      message.businessId,
-      `${message.id}.${extensionFor(media.mimetype, media.filename)}`,
-    );
-    const abs = absoluteMediaPath(relative);
-    await fs.promises.mkdir(path.dirname(abs), { recursive: true });
-    await fs.promises.writeFile(abs, buffer);
-
-    return prisma.message.update({
-      where: { id: message.id },
-      data: {
-        mediaFile: relative,
-        mediaMime: media.mimetype || message.mediaMime,
-        mediaName: media.filename || message.mediaName,
-        mediaSize: buffer.length,
-      },
-    });
+    return storeMediaBuffer(message, buffer, media.mimetype, media.filename);
   })().finally(() => inflight.delete(message.id));
 
   inflight.set(message.id, task);

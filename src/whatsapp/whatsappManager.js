@@ -13,9 +13,15 @@ import {
   mergeLidChats,
   markAutomatedSend,
 } from '../services/messageStore.js';
-import { EAGER_TYPES, downloadAndStore, hasCachedFile } from '../services/mediaStore.js';
+import {
+  EAGER_TYPES,
+  downloadAndStore,
+  hasCachedFile,
+  storeMediaBuffer,
+  sendModeFor,
+} from '../services/mediaStore.js';
 
-const { Client, LocalAuth } = pkg;
+const { Client, LocalAuth, MessageMedia } = pkg;
 
 const SESSIONS_DIR = './sessions';
 
@@ -257,9 +263,22 @@ class WhatsAppManager {
           }
           // Fotos, stickers y audios se bajan al llegar: WhatsApp los borra de sus servidores con el tiempo
           if (res.message.hasMedia && EAGER_TYPES.has(res.message.type)) {
-            downloadAndStore(res.message, msg).catch((err) =>
-              console.warn(`⚠️  No se pudo descargar el adjunto ${res.message.id}: ${err.message}`),
-            );
+            const download = (message) =>
+              downloadAndStore(message, msg).catch((err) =>
+                console.warn(`⚠️  No se pudo descargar el adjunto ${message.id}: ${err.message}`),
+              );
+            if (res.message.direction === 'in') {
+              download(res.message);
+            } else {
+              // Saliente: si se envió desde el panel el archivo ya se guarda solo;
+              // se espera un poco y se baja solo si sigue faltando (enviado desde el teléfono)
+              setTimeout(async () => {
+                const fresh = await prisma.message
+                  .findUnique({ where: { id: res.message.id } })
+                  .catch(() => null);
+                if (fresh && !hasCachedFile(fresh)) download(fresh);
+              }, 8000).unref?.();
+            }
           }
         })
         .catch((err) =>
@@ -521,6 +540,60 @@ class WhatsAppManager {
       } finally {
         // Margen para un `message_create` que llegue tarde
         if (release) setTimeout(release, 10_000).unref?.();
+      }
+    });
+  }
+
+  /**
+   * Envía un archivo (foto, video, audio o documento) con texto opcional.
+   * El archivo se guarda enseguida en el servidor: no hace falta volver a bajarlo.
+   * @param {{ buffer: Buffer, mimetype: string, filename: string }} file
+   * @param {{ caption?: string, source?: string, quotedMessageId?: string }} [opts]
+   */
+  async sendMedia(businessId, to, file, { caption, source = 'api', quotedMessageId } = {}) {
+    const client = this._requireClient(businessId);
+    const chatId = await this.resolveChatId(businessId, to);
+    if (caption && hasTemplateVars(caption)) caption = await this._renderForChat(businessId, chatId, caption);
+
+    const { asDocument } = sendModeFor(file.mimetype);
+    const media = new MessageMedia(file.mimetype, file.buffer.toString('base64'), file.filename);
+    // Los documentos no admiten caption en todas las versiones: se manda igual (WhatsApp lo muestra)
+    return this._enqueue(businessId, async () => {
+      try {
+        const result = await client.sendMessage(chatId, media, {
+          ...(caption && { caption }),
+          ...(asDocument && { sendMediaAsDocument: true }),
+          ...(quotedMessageId && { quotedMessageId }),
+        });
+        const saved = await saveWaMessage(businessId, result, this._saveOpts(businessId, { source }));
+        let message = saved?.message || null;
+        if (message) {
+          message = await storeMediaBuffer(message, file.buffer, file.mimetype, file.filename).catch(
+            (err) => {
+              console.warn(`⚠️  No se pudo guardar el adjunto enviado (${businessId}):`, err.message);
+              return message;
+            },
+          );
+          bus.publish('message.updated', businessId, {
+            message,
+            chatId: message.chatId,
+            userId: (await resolveBusiness(businessId))?.userId,
+          });
+        }
+        return {
+          id: result.id?.id,
+          waMessageId: result.id?._serialized,
+          to: chatId,
+          chatId: saved?.chat?.id || null,
+          messageId: message?.id || null,
+          timestamp: result.timestamp,
+        };
+      } catch (err) {
+        const label = caption ? `${file.filename}: ${caption}` : file.filename;
+        await recordFailedOutgoing(businessId, chatId, `[Adjunto] ${label}`, source, err.message).catch(
+          () => {},
+        );
+        throw err;
       }
     });
   }
