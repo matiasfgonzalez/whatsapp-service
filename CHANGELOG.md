@@ -5,6 +5,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 ## [Sin publicar] — 2026-12-13
 
 ### Seguridad
+- Dependencias: `npm audit fix` sin cambios mayores (Clerk, express, ws, etc.); se quita `uuid`. 3 críticas → 0. (`3569321`)
 - Adjuntos: solo una lista cerrada de MIME (JPEG/PNG/WebP/GIF, audio y video comunes) se sirve inline; el resto se entrega como `application/octet-stream` con `attachment`, `nosniff` y `CSP: sandbox`. Cierra XSS almacenado vía SVG recibido por WhatsApp. (`57958d9`)
 - Reglas `regex`: evaluación con timeout de 50 ms en contexto `vm` y texto truncado a 1000 caracteres; se rechazan al guardar patrones con backtracking catastrófico (ReDoS). (`57958d9`)
 - Rate limit en dos niveles: por IP (holgado, excluye `/health` y SSE) y por usuario autenticado. (`57958d9`)
@@ -20,5 +21,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- `MAX_ACTIVE_SESSIONS`: límite de líneas (Chromium) abiertas por servidor; 503 `SESSION_LIMIT` al superarlo. Por defecto sin límite. (`6959a9f`)
+- `GET /chats/:id/messages` acepta `beforeId` (cursor timestamp+id: no se pierden mensajes del mismo segundo). (`d733c80`)
+- CI en GitHub Actions: sintaxis, `prisma validate`, tests. (`62dc55c`)
 - Variables `{{nombre}}`, `{{telefono}}`, `{{fecha}}`, `{{hora}}` se completan al enviar desde cualquier canal, con fecha/hora en la zona del negocio. (`04ef600`)
 - Suite de tests (`npm test`, `node --test`, 25 tests) y `npm run check`. (`f520390`)
