@@ -130,7 +130,8 @@ cp .env.example .env
 # Editar .env con tus credenciales (ver sección Configuración)
 
 # 4. Crear las tablas en la base de datos
-#    (npm start y npm run dev también aplican las migraciones pendientes al arrancar)
+#    (npm start y npm run dev también aplican las migraciones pendientes al arrancar;
+#     usan conexión directa: DIRECT_URL o la URL de Neon sin "-pooler")
 npm run migrate
 
 # 5. Generar el cliente de Prisma
@@ -665,8 +666,9 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `GET/POST` | `/api/v1/automations`      | Reglas de respuesta automática (`matchType`: any, contains, exact, starts_with, regex, first_message; `schedule`: always, inside, outside + `businessHours`) |
 | `PATCH/DELETE` | `/api/v1/automations/:id` | Editar / borrar regla |
 | `POST`   | `/api/v1/automations/test`   | Simula qué regla respondería `{ businessId, text }` (no envía) |
-| `GET/POST` | `/api/v1/scheduled`        | Mensajes programados `{ businessId, to, body, sendAt }` |
-| `DELETE` | `/api/v1/scheduled/:id`      | Cancelar uno pendiente |
+| `GET/POST` | `/api/v1/scheduled`        | Mensajes programados `{ businessId, to, body, sendAt, recurrence?, recurrenceUntil?, timeZone? }`. `recurrence`: `none\|daily\|weekdays\|weekly\|monthly`; al enviarse se programa la próxima ocurrencia (misma hora local; mensual el 31 → último día en meses cortos) |
+| `DELETE` | `/api/v1/scheduled/:id`      | Cancelar uno pendiente (en una serie, termina la repetición) |
+| `POST`   | `/api/v1/scheduled/:id/skip` | Saltear solo esta ocurrencia de una serie y programar la siguiente |
 | `GET/POST/PUT/DELETE` | `/api/v1/templates[/:id]` | Plantillas del usuario |
 | `GET`    | `/api/v1/stats`              | Métricas del día + serie de 14 días |
 | `GET`    | `/api/v1/audit-logs`         | Auditoría `?page=&limit=&action=` |

@@ -188,13 +188,22 @@ model ScheduledMessage {
   attempts   Int       @default(0)
   sentAt     DateTime? @map("sent_at")
   createdBy  String    @map("created_by") // users.id
-  createdAt  DateTime  @default(now()) @map("created_at")
-  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  // Repetición: al enviarse (o fallar) se crea la próxima ocurrencia de la serie
+  // daily | weekdays | weekly | monthly — null = una sola vez
+  recurrence      String?
+  recurrenceUntil DateTime? @map("recurrence_until")
+  seriesId        String?   @map("series_id")
+  seriesStart     DateTime? @map("series_start") // fija hora y día de las ocurrencias
+  timeZone        String?   @map("time_zone")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([status, sendAt])
   @@index([businessId])
+  @@index([seriesId])
   @@map("scheduled_messages")
 }
 

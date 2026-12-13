@@ -13,6 +13,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- Migraciones al arrancar: `scripts/migrate.js` usa conexión directa (`DIRECT_URL` o la URL de Neon sin `-pooler`). Por pgbouncer el advisory lock de Prisma quedaba tomado y el siguiente arranque fallaba; si encuentra uno colgado reintenta sin lock.
 - Respuestas automáticas: cola por conversación; ya no se envían respuestas dobles si el contacto manda varios mensajes seguidos. (`57958d9`)
 - Respuestas automáticas y programadas no marcan el chat como leído. (`d8517ea`)
 - Borrar una línea desactiva sus reglas. Las reglas de líneas borradas no se pueden editar. (`d8517ea`, `57958d9`)
@@ -21,6 +22,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- Mensajes programados que se repiten: `recurrence` (diario, días hábiles, semanal, mensual), `recurrenceUntil`, `timeZone`; el scheduler encola la próxima ocurrencia en la misma transacción al enviar o fallar; `POST /scheduled/:id/skip`. Migración `20261213163900_scheduled_recurrence`.
 - Mini-CRM: etiquetas por usuario (`/tags`, colores, nombre único sin distinguir mayúsculas), `PUT /chats/:id/tags`, filtro `?tag=` en `GET /chats` y notas internas por conversación (`/chats/:id/notes`). Migración `20261213162459_chat_tags_notes`.
 - Envío de adjuntos: `POST /chats/:id/attachments` (multipart: `file`, `caption?`, `replyTo?`), límite `MEDIA_UPLOAD_MAX_MB`; el archivo queda guardado al enviarlo. (`29f3115`)
 - Responder citando: `replyTo` en `POST /chats/:id/messages`; los mensajes guardan la cita (`quoted*`). Migración `20261213000000_message_quote`. (`d4ace8f`)

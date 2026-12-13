@@ -1,5 +1,7 @@
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
+import { nextScheduledItem } from './recurrence.js';
+import { DEFAULT_TZ } from './automationRules.js';
 
 const TICK_MS = 20_000;
 const BATCH = 20;
@@ -22,6 +24,18 @@ let startedAt = 0;
 export function shouldWait(status, msSinceStart) {
   if (STARTING.has(status)) return true;
   return status === 'not_found' && msSinceStart < STARTUP_GRACE_MS;
+}
+
+/**
+ * Cierra un item (enviado o fallado) y, si se repite, encola la próxima
+ * ocurrencia en la misma transacción: nunca quedan dos pendientes de una serie.
+ */
+async function finish(item, data) {
+  const next = nextScheduledItem(item, new Date(), DEFAULT_TZ);
+  await prisma.$transaction([
+    prisma.scheduledMessage.update({ where: { id: item.id }, data }),
+    ...(next ? [prisma.scheduledMessage.create({ data: next })] : []),
+  ]);
 }
 
 async function processDue() {
@@ -61,23 +75,23 @@ async function processDue() {
         await whatsappManager.sendMessage(item.business.businessId, item.to, item.body, {
           source: 'schedule',
         });
-        await prisma.scheduledMessage.update({
-          where: { id: item.id },
-          data: { status: 'sent', sentAt: new Date(), error: null },
-        });
+        await finish(item, { status: 'sent', sentAt: new Date(), error: null });
       } catch (err) {
         const attempts = item.attempts + 1;
         const retry = RETRYABLE.has(err.code) && attempts < MAX_ATTEMPTS;
-        await prisma.scheduledMessage.update({
-          where: { id: item.id },
-          data: retry
-            ? {
-                status: 'pending',
-                sendAt: new Date(Date.now() + RETRY_DELAY_MS),
-                error: err.message,
-              }
-            : { status: 'failed', error: err.message },
-        });
+        if (retry) {
+          await prisma.scheduledMessage.update({
+            where: { id: item.id },
+            data: {
+              status: 'pending',
+              sendAt: new Date(Date.now() + RETRY_DELAY_MS),
+              error: err.message,
+            },
+          });
+        } else {
+          // Una falla no corta la serie: la próxima ocurrencia se intenta igual
+          await finish(item, { status: 'failed', error: err.message });
+        }
       }
     }
   } catch (err) {
