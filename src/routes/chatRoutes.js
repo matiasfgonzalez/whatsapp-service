@@ -59,8 +59,14 @@ router.get('/', async (req, res) => {
     },
     archived: filter === 'archived',
     ...(filter === 'unread' && { unreadCount: { gt: 0 } }),
-    ...(typeof cursor === 'string' && cursor && { lastMessageAt: { lt: new Date(cursor) } }),
   };
+  if (typeof cursor === 'string' && cursor) {
+    const cursorDate = new Date(cursor);
+    if (isNaN(cursorDate)) {
+      return res.status(400).json({ error: 'Cursor inválido', code: 'VALIDATION' });
+    }
+    where.lastMessageAt = { lt: cursorDate };
+  }
 
   if (typeof search === 'string' && search.trim()) {
     const q = search.trim();
