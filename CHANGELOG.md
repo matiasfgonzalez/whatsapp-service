@@ -13,6 +13,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- Programados interrumpidos por un reinicio: si el mensaje ya figura como enviado (saliente `schedule` al mismo destino desde que se reclamó, mismo texto si no tiene variables) se marcan `sent` en vez de reenviarse; si no, vuelven a la cola.
 - Migraciones al arrancar: `scripts/migrate.js` usa conexión directa (`DIRECT_URL` o la URL de Neon sin `-pooler`). Por pgbouncer el advisory lock de Prisma quedaba tomado y el siguiente arranque fallaba; si encuentra uno colgado reintenta sin lock.
 - Respuestas automáticas: cola por conversación; ya no se envían respuestas dobles si el contacto manda varios mensajes seguidos. (`57958d9`)
 - Respuestas automáticas y programadas no marcan el chat como leído. (`d8517ea`)

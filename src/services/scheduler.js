@@ -2,6 +2,7 @@ import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
 import { nextScheduledItem } from './recurrence.js';
 import { DEFAULT_TZ } from './automationRules.js';
+import { interruptedMessageWhere } from './scheduleRecovery.js';
 
 const TICK_MS = 20_000;
 const BATCH = 20;
@@ -101,16 +102,35 @@ async function processDue() {
   }
 }
 
+/**
+ * Items que quedaron "processing" por un reinicio: si el mensaje ya figura como
+ * enviado se cierran como `sent` (no se reenvían); si no, vuelven a la cola
+ * sin gastar el intento.
+ */
+async function recoverInterrupted() {
+  const stuck = await prisma.scheduledMessage.findMany({ where: { status: 'processing' } });
+  for (const item of stuck) {
+    const sent = await prisma.message.findFirst({
+      where: interruptedMessageWhere(item),
+      orderBy: { timestamp: 'asc' },
+      select: { timestamp: true },
+    });
+    if (sent) {
+      await finish(item, { status: 'sent', sentAt: sent.timestamp, error: null });
+    } else {
+      await prisma.scheduledMessage.updateMany({
+        where: { id: item.id, status: 'processing' },
+        data: { status: 'pending', attempts: { decrement: 1 } },
+      });
+    }
+  }
+  if (stuck.length) console.log(`⏰ Scheduler: ${stuck.length} envío(s) interrumpido(s) revisado(s)`);
+}
+
 export function startScheduler() {
   if (timer) return;
   startedAt = Date.now();
-  // Items que quedaron "processing" por un reinicio vuelven a la cola sin perder el intento
-  prisma.scheduledMessage
-    .updateMany({
-      where: { status: 'processing' },
-      data: { status: 'pending', attempts: { decrement: 1 } },
-    })
-    .catch(() => {});
+  recoverInterrupted().catch((err) => console.error('❌ Scheduler (recuperar):', err.message));
   timer = setInterval(processDue, TICK_MS);
   console.log('⏰ Scheduler de mensajes programados activo');
 }
