@@ -27,6 +27,10 @@ const SEND_JITTER_MS = Number(process.env.SEND_JITTER_MS || 1000);
 // Evita dejar un Chromium generando QRs para siempre (p.ej. una sesión restaurada vencida).
 const QR_MAX_RETRIES = Number(process.env.QR_MAX_RETRIES || 6);
 
+// Máximo de líneas abiertas a la vez en este servidor (cada una es un Chromium de
+// 150–350 MB). 0 = sin límite. Protege al host de quedarse sin memoria.
+const MAX_ACTIVE_SESSIONS = Number(process.env.MAX_ACTIVE_SESSIONS || 0);
+
 // Reconexión automática ante caídas que no sean un logout del usuario
 const MAX_RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY_MS = 15_000;
@@ -132,8 +136,23 @@ class WhatsAppManager {
       return { message: 'La sesión ya existe', status: current };
     }
 
+    if (
+      MAX_ACTIVE_SESSIONS > 0 &&
+      !this.clients.has(businessId) &&
+      this.clients.size >= MAX_ACTIVE_SESSIONS
+    ) {
+      const err = new Error(
+        `El servidor llegó al máximo de ${MAX_ACTIVE_SESSIONS} líneas abiertas. Apagá otra línea o pedí más capacidad.`,
+      );
+      err.code = 'SESSION_LIMIT';
+      console.warn(`⚠️  ${businessId}: límite de sesiones alcanzado (${this.clients.size}/${MAX_ACTIVE_SESSIONS})`);
+      throw err;
+    }
+
     this.manualStops.delete(businessId);
     this._setState(businessId, { status: 'initializing', qr: null, error: null });
+    const rssMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+    console.log(`🧩 Iniciando ${businessId} (líneas abiertas: ${this.clients.size + 1}, memoria del proceso: ${rssMb} MB)`);
 
     const client = new Client({
       authStrategy: new LocalAuth({ clientId: businessId, dataPath: SESSIONS_DIR }),
