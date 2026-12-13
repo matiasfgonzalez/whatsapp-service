@@ -253,13 +253,17 @@ export function shouldPauseForHuman({ takeoverMinutes, automated, timestamp, now
 /** Pausa el bot en el chat (nunca acorta una pausa más larga ya puesta) */
 async function pauseBotFor(chat, minutes) {
   const until = new Date(Date.now() + minutes * 60 * 1000);
-  await prisma.chat
+  const res = await prisma.chat
     .updateMany({
       where: { id: chat.id, OR: [{ botPausedUntil: null }, { botPausedUntil: { lt: until } }] },
       data: { botPausedUntil: until },
     })
-    .catch((err) => console.warn('⚠️  No se pudo pausar el bot del chat:', err.message));
-  chat.botPausedUntil = until;
+    .catch((err) => {
+      console.warn('⚠️  No se pudo pausar el bot del chat:', err.message);
+      return null;
+    });
+  // Solo reflejar en la copia local si la pausa cambió (no acortar una más larga)
+  if (res?.count) chat.botPausedUntil = until;
 }
 
 async function touchChat(
