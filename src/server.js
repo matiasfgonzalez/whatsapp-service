@@ -22,6 +22,7 @@ import auditRoutes from './routes/auditRoutes.js';
 import eventRoutes from './routes/eventRoutes.js';
 import { startAutomationEngine } from './services/automationEngine.js';
 import { startScheduler, stopScheduler } from './services/scheduler.js';
+import { getConfigWarnings } from './lib/config.js';
 
 const app = express();
 
@@ -49,46 +50,71 @@ app.use(
   }),
 );
 
-// Rate limiting global
+const isProduction = process.env.NODE_ENV === 'production';
+const rateLimitMessage = { error: 'Demasiadas solicitudes, intentá más tarde', code: 'RATE_LIMITED' };
+
+// Rate limiting por IP: protección gruesa anti-abuso. Holgado porque detrás del
+// dashboard (BFF) muchos usuarios pueden compartir IP si no llega X-Forwarded-For.
+// /health (monitoreo) y /events (SSE de larga duración) no cuentan.
 app.use(
   rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutos
-    max: process.env.NODE_ENV === 'production' ? 1000 : 10000,
+    max: isProduction ? 5000 : 50000,
     standardHeaders: true,
     legacyHeaders: false,
-    message: { error: 'Demasiadas solicitudes, intenta más tarde' },
+    skip: (req) => req.path === '/health' || req.path.startsWith('/api/v1/events'),
+    message: rateLimitMessage,
   }),
 );
+
+// Rate limiting por usuario autenticado (se aplica después de la autenticación)
+const userLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: isProduction ? 1000 : 10000,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `user:${req.user?.id ?? req.dbUser?.id}`,
+  message: rateLimitMessage,
+});
 
 // ─── Body parsing ────────────────────────────────────────
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // ─── Health check ────────────────────────────────────────
+const configWarnings = getConfigWarnings();
+for (const w of configWarnings) console.warn(`⚠️  ${w}`);
+
 app.get('/health', (_req, res) => {
   // `api` permite al dashboard detectar si el backend está desactualizado
-  res.json({ status: 'ok', api: 2, uptime: process.uptime() });
+  res.json({
+    status: 'ok',
+    api: 2,
+    uptime: process.uptime(),
+    ...(configWarnings.length && { warnings: configWarnings.length }),
+  });
 });
 
 // ─── Rutas ───────────────────────────────────────────────
 
 // Rutas protegidas por Clerk (usuario logueado desde el frontend)
-app.use('/api/v1/users', authClerk, userRoutes);
-app.use('/api/v1/api-keys', authClerk, apiKeyRoutes);
+app.use('/api/v1/users', authClerk, userLimiter, userRoutes);
+app.use('/api/v1/api-keys', authClerk, userLimiter, apiKeyRoutes);
 
 // Rutas protegidas por API Key O Clerk JWT (dashboard + integraciones externas)
-app.use('/api/v1/whatsapp', authApiKeyOrClerk, whatsappRoutes);
-app.use('/api/v1/chats', authApiKeyOrClerk, chatRoutes);
-app.use('/api/v1/messages', authApiKeyOrClerk, messageRoutes);
-app.use('/api/v1/templates', authApiKeyOrClerk, templateRoutes);
-app.use('/api/v1/automations', authApiKeyOrClerk, automationRoutes);
-app.use('/api/v1/scheduled', authApiKeyOrClerk, scheduleRoutes);
-app.use('/api/v1/stats', authApiKeyOrClerk, statsRoutes);
-app.use('/api/v1/audit-logs', authApiKeyOrClerk, auditRoutes);
+const authed = [authApiKeyOrClerk, userLimiter];
+app.use('/api/v1/whatsapp', ...authed, whatsappRoutes);
+app.use('/api/v1/chats', ...authed, chatRoutes);
+app.use('/api/v1/messages', ...authed, messageRoutes);
+app.use('/api/v1/templates', ...authed, templateRoutes);
+app.use('/api/v1/automations', ...authed, automationRoutes);
+app.use('/api/v1/scheduled', ...authed, scheduleRoutes);
+app.use('/api/v1/stats', ...authed, statsRoutes);
+app.use('/api/v1/audit-logs', ...authed, auditRoutes);
 app.use('/api/v1/events', authApiKeyOrClerk, eventRoutes);
 
 // Mantener ruta legacy por compatibilidad (solo API Key)
-app.use('/whatsapp', authApiKey, whatsappRoutes);
+app.use('/whatsapp', authApiKey, userLimiter, whatsappRoutes);
 
 // ─── 404 ─────────────────────────────────────────────────
 app.use((_req, res) => {

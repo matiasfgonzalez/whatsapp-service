@@ -123,8 +123,25 @@ router.get('/:chatId/messages', async (req, res) => {
   });
 });
 
-// Tipos que el navegador muestra/reproduce directamente; el resto se descarga
-const INLINE_MIME = /^(image|audio|video)\//;
+// Tipos que el navegador puede mostrar/reproducir sin riesgo; el resto se descarga.
+// Lista cerrada a propósito: image/svg+xml o text/html servidos inline ejecutarían
+// scripts en el origen del dashboard (XSS).
+const SAFE_INLINE_MIME = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/aac',
+  'audio/webm',
+  'audio/amr',
+  'video/mp4',
+  'video/webm',
+  'video/3gpp',
+]);
+const baseMime = (mime) => mime.split(';')[0].trim().toLowerCase();
 
 /**
  * GET /chats/:chatId/messages/:messageId/media — Archivo adjunto de un mensaje.
@@ -148,14 +165,19 @@ router.get('/:chatId/messages/:messageId/media', async (req, res) => {
     return sendManagerError(res, err);
   }
 
-  const mime = message.mediaMime || 'application/octet-stream';
+  const rawMime = message.mediaMime || 'application/octet-stream';
+  const inline = SAFE_INLINE_MIME.has(baseMime(rawMime));
+  // Lo que no se muestra inline se entrega como binario genérico: el navegador nunca lo interpreta
+  const mime = inline ? rawMime : 'application/octet-stream';
   const filename = message.mediaName || path.basename(message.mediaFile);
-  if (req.query.download === '1' || !INLINE_MIME.test(mime)) {
+  if (req.query.download === '1' || !inline) {
     res.attachment(filename);
   }
   res.sendFile(absoluteMediaPath(message.mediaFile), {
     headers: {
       'Content-Type': mime,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
       // Los adjuntos no cambian nunca: el navegador puede guardarlos en caché
       'Cache-Control': 'private, max-age=31536000, immutable',
     },
@@ -231,10 +253,12 @@ router.post('/:chatId/sync', async (req, res) => {
   }
 });
 
-const patchSchema = z.object({
-  archived: z.boolean().optional(),
-  name: z.string().trim().min(1).max(100).optional(),
-});
+const patchSchema = z
+  .object({
+    archived: z.boolean().optional(),
+    name: z.string().trim().min(1).max(100).optional(),
+  })
+  .refine((d) => Object.keys(d).length > 0, 'No hay cambios para guardar');
 
 /**
  * PATCH /chats/:chatId — Archivar / renombrar contacto

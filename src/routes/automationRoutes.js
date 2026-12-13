@@ -6,8 +6,10 @@ import {
   MATCH_TYPES,
   SCHEDULES,
   ruleMatches,
-  isWithinBusinessHours,
-} from '../services/automationEngine.js';
+  scheduleAllows,
+  isValidTimeZone,
+  checkRegexPattern,
+} from '../services/automationRules.js';
 import {
   BUSINESS_ID_REGEX,
   requireOwnership,
@@ -24,7 +26,10 @@ const businessHoursSchema = z
     days: z.array(z.number().int().min(0).max(6)).min(1, 'Elegí al menos un día'),
     from: hhmm,
     to: hhmm,
-    tz: z.string().optional(),
+    tz: z
+      .string()
+      .refine(isValidTimeZone, 'Zona horaria inválida (ej. America/Argentina/Buenos_Aires)')
+      .optional(),
   })
   .nullable();
 
@@ -48,12 +53,8 @@ const ruleSchema = z
       ctx.addIssue({ code: 'custom', path: ['keywords'], message: 'Agregá al menos una palabra clave' });
     }
     if (rule.matchType === 'regex') {
-      try {
-        new RegExp(rule.pattern || '');
-        if (!rule.pattern) throw new Error();
-      } catch {
-        ctx.addIssue({ code: 'custom', path: ['pattern'], message: 'Expresión regular inválida' });
-      }
+      const error = checkRegexPattern(rule.pattern);
+      if (error) ctx.addIssue({ code: 'custom', path: ['pattern'], message: error });
     }
     if (rule.schedule !== 'always' && !rule.businessHours) {
       ctx.addIssue({
@@ -110,7 +111,8 @@ router.post('/', async (req, res) => {
 
 async function loadOwnedRule(req, res) {
   const rule = await prisma.autoReplyRule.findFirst({
-    where: { id: req.params.id, business: { userId: req.user.id } },
+    // Las reglas de líneas eliminadas no se pueden tocar
+    where: { id: req.params.id, business: { userId: req.user.id, active: true } },
     include: { business: { select: { businessId: true } } },
   });
   if (!rule) res.status(404).json({ error: 'Regla no encontrada' });
@@ -135,6 +137,7 @@ router.patch('/:id', async (req, res) => {
     data: { ...data, businessHours: businessHours ?? undefined },
     include: { business: { select: { businessId: true } } },
   });
+  await audit(req, 'automation.update', businessId, { ruleId: rule.id });
   res.json(serialize(rule));
 });
 
@@ -153,8 +156,16 @@ router.delete('/:id', async (req, res) => {
  * POST /automations/test — Simula qué regla respondería a un texto (no envía nada)
  * Body: { businessId, text, isFirstMessage? }
  */
+const testSchema = z.object({
+  businessId: z.string().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
+  text: z.string().max(4096).default(''),
+  isFirstMessage: z.boolean().default(false),
+});
+
 router.post('/test', async (req, res) => {
-  const { businessId, text = '', isFirstMessage = false } = req.body || {};
+  const parsed = testSchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+  const { businessId, text, isFirstMessage } = parsed.data;
   const business = await requireOwnership(businessId, req.user.id, res);
   if (!business) return;
 
@@ -164,17 +175,12 @@ router.post('/test', async (req, res) => {
   });
 
   const now = new Date();
-  const evaluated = rules.map((r) => {
-    const inside = isWithinBusinessHours(r.businessHours, now);
-    const scheduleOk =
-      r.schedule === 'always' || (r.schedule === 'inside' ? inside : !inside);
-    return {
-      id: r.id,
-      name: r.name,
-      matches: ruleMatches(r, text, { isFirstMessage }),
-      scheduleOk,
-    };
-  });
+  const evaluated = rules.map((r) => ({
+    id: r.id,
+    name: r.name,
+    matches: ruleMatches(r, text, { isFirstMessage }),
+    scheduleOk: scheduleAllows(r, now),
+  }));
 
   const winner = rules.find((r, i) => evaluated[i].matches && evaluated[i].scheduleOk);
 

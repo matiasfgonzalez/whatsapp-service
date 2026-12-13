@@ -49,7 +49,10 @@ const authClerk = async (req, res, next) => {
     });
   }
 
-  const token = authHeader.split(' ')[1];
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    return res.status(401).json({ error: 'Token de autenticación vacío' });
+  }
 
   try {
     // Verificar el token JWT de Clerk (validación local, rápida)
@@ -125,11 +128,15 @@ const authClerk = async (req, res, next) => {
     req.dbUser = dbUser;
     next();
   } catch (err) {
-    console.error('❌ Error en autenticación Clerk:', err);
-
-    if (err.message?.includes('expired') || err.message?.includes('jwt')) {
+    // Errores de verificación del token (vencido, firma inválida, mal formado) → 401
+    if (
+      err?.reason ||
+      err?.name === 'TokenVerificationError' ||
+      /expired|jwt|token/i.test(err?.message || '')
+    ) {
       return res.status(401).json({ error: 'Token expirado o inválido' });
     }
+    console.error('❌ Error en autenticación Clerk:', err);
 
     res.status(500).json({ error: 'Error interno de autenticación' });
   }

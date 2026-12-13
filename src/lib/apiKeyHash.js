@@ -43,14 +43,10 @@ function getEncryptionKey() {
     return crypto.createHash('sha256').update(secret).digest();
   }
 
-  // Fallback para desarrollo: derivar de CLERK_SECRET_KEY
+  // Fallback: derivar de CLERK_SECRET_KEY (el aviso de producción sale al arrancar, ver lib/config.js).
+  // Configurar API_KEY_ENCRYPTION_SECRET con ese mismo valor produce la misma clave.
   const fallback =
     process.env.CLERK_SECRET_KEY || 'whatsapp-service-dev-default';
-  if (process.env.NODE_ENV === 'production') {
-    console.warn(
-      '⚠️  API_KEY_ENCRYPTION_SECRET no configurado. Configuralo para producción.',
-    );
-  }
   return crypto.createHash('sha256').update(fallback).digest();
 }
 
