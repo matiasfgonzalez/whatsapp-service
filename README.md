@@ -645,7 +645,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `POST`  | `/:chatId/messages`   | Responder `{ body, replyTo?, quotedMessageId? }`. `replyTo` = id interno de un mensaje del chat a citar; `quotedMessageId` = id de WhatsApp. Los mensajes traen `quotedKey`, `quotedBody`, `quotedAuthor`, `quotedFromMe` |
 | `POST`  | `/:chatId/read`       | Marca leído (DB + tildes azules en WhatsApp) |
 | `POST`  | `/:chatId/sync`       | Importa historial de esa conversación |
-| `PATCH` | `/:chatId`            | `{ archived?, name? }` |
+| `PATCH` | `/:chatId`            | `{ archived?, name?, botPausedUntil? }` — `botPausedUntil` (ISO, máx. 30 días; `null` reactiva) pausa las respuestas automáticas en esa conversación |
 | `PUT`   | `/:chatId/tags`       | Reemplaza las etiquetas `{ tagIds: [] }` (máx. 20) |
 | `GET`   | `/:chatId/notes`      | Notas internas (nunca se envían al contacto), más nuevas primero |
 | `POST`  | `/:chatId/notes`      | `{ body }` (máx. 2000) |
@@ -664,9 +664,9 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 
 | Método   | Ruta                         | Descripción |
 | -------- | ---------------------------- | ----------- |
-| `GET/POST` | `/api/v1/automations`      | Reglas de respuesta automática (`matchType`: any, contains, exact, starts_with, regex, first_message; `schedule`: always, inside, outside + `businessHours`) |
-| `PATCH/DELETE` | `/api/v1/automations/:id` | Editar / borrar regla |
-| `POST`   | `/api/v1/automations/test`   | Simula qué regla respondería `{ businessId, text }` (no envía) |
+| `GET/POST` | `/api/v1/automations`      | Reglas de respuesta automática (`matchType`: any, contains, exact, starts_with, regex, first_message; `schedule`: always, inside, outside + `businessHours`). **Menús**: `afterRuleId` = la regla solo responde si el contacto acaba de recibir esa otra (30 min; sin cooldown; hasta 3 niveles). **Acciones**: `addTagId` (etiqueta la conversación), `pauseMinutes` (pausa el bot en esa conversación para que atienda una persona) |
+| `PATCH/DELETE` | `/api/v1/automations/:id` | Editar / borrar regla (borrar un menú borra sus opciones) |
+| `POST`   | `/api/v1/automations/test`   | Simula qué regla respondería `{ businessId, text, afterRuleId? }` (no envía) |
 | `GET/POST` | `/api/v1/scheduled`        | Mensajes programados `{ businessId, to, body, sendAt, recurrence?, recurrenceUntil?, timeZone? }`. `recurrence`: `none\|daily\|weekdays\|weekly\|monthly`; al enviarse se programa la próxima ocurrencia (misma hora local; mensual el 31 → último día en meses cortos) |
 | `DELETE` | `/api/v1/scheduled/:id`      | Cancelar uno pendiente (en una serie, termina la repetición) |
 | `POST`   | `/api/v1/scheduled/:id/skip` | Saltear solo esta ocurrencia de una serie y programar la siguiente |

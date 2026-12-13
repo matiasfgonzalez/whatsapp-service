@@ -2,7 +2,7 @@ import prisma from '../lib/prisma.js';
 import bus from '../lib/events.js';
 import { renderTemplate } from '../lib/phone.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
-import { pickRule } from './automationRules.js';
+import { nextMenuContext, pickRule } from './automationRules.js';
 
 export {
   MATCH_TYPES,
@@ -60,6 +60,8 @@ async function handleIncoming(businessId, { message, chat }) {
     isGroup: freshChat.isGroup,
     isFirstMessage: previousCount === 0,
     lastAutoReplyAt: freshChat.lastAutoReplyAt,
+    lastAutoRuleId: freshChat.lastAutoRuleId,
+    botPausedUntil: freshChat.botPausedUntil,
   });
   if (!rule) return;
 
@@ -68,10 +70,10 @@ async function handleIncoming(businessId, { message, chat }) {
     phone: freshChat.phone,
   });
 
-  // Reservar el cooldown antes de la pausa: si el envío falla se libera
+  // Reservar el cooldown (y el contexto de menú) antes de la pausa: si el envío falla se libera
   await prisma.chat.update({
     where: { id: freshChat.id },
-    data: { lastAutoReplyAt: new Date() },
+    data: { lastAutoReplyAt: new Date(), lastAutoRuleId: nextMenuContext(rule, rules) },
   });
 
   // Pequeña pausa para que la respuesta no sea instantánea (más natural, menos riesgo)
@@ -85,15 +87,47 @@ async function handleIncoming(businessId, { message, chat }) {
       where: { id: rule.id },
       data: { timesTriggered: { increment: 1 }, lastTriggeredAt: new Date() },
     });
+    await applyRuleActions(businessId, freshChat, rule);
     console.log(`🤖 Auto-respuesta "${rule.name}" enviada (${businessId})`);
   } catch (err) {
     await prisma.chat
       .update({
         where: { id: freshChat.id },
-        data: { lastAutoReplyAt: freshChat.lastAutoReplyAt },
+        data: {
+          lastAutoReplyAt: freshChat.lastAutoReplyAt,
+          lastAutoRuleId: freshChat.lastAutoRuleId,
+        },
       })
       .catch(() => {});
     console.error(`❌ Auto-respuesta "${rule.name}" falló (${businessId}):`, err.message);
+  }
+}
+
+/**
+ * Acciones de la regla después de responder: etiqueta y pausa del bot
+ * (derivar la conversación a una persona).
+ */
+async function applyRuleActions(businessId, chat, rule) {
+  const data = {};
+  if (rule.pauseMinutes > 0) {
+    data.botPausedUntil = new Date(Date.now() + rule.pauseMinutes * 60 * 1000);
+  }
+  try {
+    if (rule.addTagId) {
+      await prisma.chatTag.createMany({
+        data: [{ chatId: chat.id, tagId: rule.addTagId }],
+        skipDuplicates: true,
+      });
+    }
+    if (Object.keys(data).length) {
+      await prisma.chat.update({ where: { id: chat.id }, data });
+    }
+    if (rule.addTagId || data.botPausedUntil) {
+      // El panel refresca la conversación (etiqueta / bot en pausa)
+      bus.publish('chat.updated', businessId, { chat: { id: chat.id } });
+    }
+  } catch (err) {
+    console.error(`❌ Acciones de la regla "${rule.name}":`, err.message);
   }
 }
 

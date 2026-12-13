@@ -158,19 +158,55 @@ export function scheduleAllows(rule, date = new Date()) {
   return rule.schedule === 'inside' ? inside : !inside;
 }
 
+// Tiempo durante el que las opciones de un menú esperan la elección del contacto
+export const FOLLOW_UP_WINDOW_MS = 30 * 60 * 1000;
+
 /**
- * Elige la regla que responde (la primera, en orden de prioridad, que coincide).
- * `rules` debe venir ordenado por prioridad ascendente.
+ * Elige la regla que responde. `rules` debe venir ordenado por prioridad ascendente.
+ *
+ * 1. Si el contacto acaba de recibir un menú (`lastAutoRuleId`, hace menos de
+ *    30 min), primero se prueban las opciones de ese menú (`afterRuleId`), sin
+ *    cooldown: son la respuesta a lo que se le preguntó.
+ * 2. Si no, la primera regla común (sin `afterRuleId`) que coincida y cuyo
+ *    cooldown haya pasado.
+ *
+ * Con el bot pausado en la conversación (`botPausedUntil` futuro) no responde nada.
  */
-export function pickRule(rules, { text, isGroup, isFirstMessage, lastAutoReplyAt, now = new Date() }) {
+export function pickRule(
+  rules,
+  { text, isGroup, isFirstMessage, lastAutoReplyAt, lastAutoRuleId = null, botPausedUntil = null, now = new Date() },
+) {
+  if (botPausedUntil && new Date(botPausedUntil) > now) return null;
+
+  const allowed = (r) => !(r.ignoreGroups && isGroup) && scheduleAllows(r, now);
+
+  const menuOpen =
+    lastAutoRuleId && lastAutoReplyAt && now - new Date(lastAutoReplyAt) < FOLLOW_UP_WINDOW_MS;
+  if (menuOpen) {
+    const option = rules.find(
+      (r) => r.afterRuleId === lastAutoRuleId && allowed(r) && ruleMatches(r, text, { isFirstMessage }),
+    );
+    if (option) return option;
+  }
+
   return (
     rules.find((r) => {
-      if (r.ignoreGroups && isGroup) return false;
-      if (!scheduleAllows(r, now)) return false;
+      if (r.afterRuleId) return false;
+      if (!allowed(r)) return false;
       if (lastAutoReplyAt && now - new Date(lastAutoReplyAt) < r.cooldownMinutes * 60 * 1000) {
         return false;
       }
       return ruleMatches(r, text, { isFirstMessage });
     }) || null
   );
+}
+
+/**
+ * Contexto de menú que queda después de responder con `rule`: si la regla
+ * tiene opciones, el menú es ella; si es una opción, se sigue en su menú (el
+ * contacto puede elegir otra); si no, ella misma.
+ */
+export function nextMenuContext(rule, rules) {
+  if (rules.some((r) => r.afterRuleId === rule.id)) return rule.id;
+  return rule.afterRuleId ?? rule.id;
 }

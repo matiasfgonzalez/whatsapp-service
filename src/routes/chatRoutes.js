@@ -26,6 +26,7 @@ const chatSelect = {
   lastMessageAt: true,
   lastMessage: true,
   archived: true,
+  botPausedUntil: true,
   business: { select: { businessId: true, name: true } },
   tags: {
     select: { tag: { select: { id: true, name: true, color: true } } },
@@ -388,11 +389,17 @@ const patchSchema = z
   .object({
     archived: z.boolean().optional(),
     name: z.string().trim().min(1).max(100).optional(),
+    // Pausar las respuestas automáticas en esta conversación (null = reactivar)
+    botPausedUntil: z.coerce
+      .date()
+      .refine((d) => d.getTime() < Date.now() + 31 * 24 * 3600 * 1000, 'Máximo 30 días')
+      .nullable()
+      .optional(),
   })
   .refine((d) => Object.keys(d).length > 0, 'No hay cambios para guardar');
 
 /**
- * PATCH /chats/:chatId — Archivar / renombrar contacto
+ * PATCH /chats/:chatId — Archivar / renombrar contacto / pausar el bot (`botPausedUntil`)
  */
 router.patch('/:chatId', async (req, res) => {
   const chat = await loadOwnedChat(req, res);

@@ -102,3 +102,36 @@ test('pickRule: prioridad, cooldown, grupos y horario', () => {
   const outside = [{ ...rules[0], schedule: 'outside', businessHours: { days: [1], from: '09:00', to: '18:00', tz: TZ } }];
   assert.equal(pickRule(outside, { ...base, text: 'precio' }), null);
 });
+
+test('menús: las opciones solo responden con el menú abierto y sin cooldown', async () => {
+  const { pickRule, nextMenuContext, FOLLOW_UP_WINDOW_MS } = await import('../src/services/automationRules.js');
+  const base = { active: true, schedule: 'always', ignoreGroups: true, cooldownMinutes: 60, keywords: [] };
+  const menu = { ...base, id: 'menu', name: 'Menú', matchType: 'any' };
+  const ventas = { ...base, id: 'v', name: 'Ventas', matchType: 'exact', keywords: ['1'], afterRuleId: 'menu' };
+  const otra = { ...base, id: 'x', name: 'No entendí', matchType: 'any', afterRuleId: 'menu' };
+  const rules = [menu, ventas, otra];
+  const now = new Date('2026-03-10T12:00:00Z');
+  const justNow = new Date(now - 60_000);
+
+  // Sin menú abierto: "1" cae en la regla común (que tiene cooldown)
+  assert.equal(pickRule(rules, { text: '1', now })?.id, 'menu');
+  assert.equal(pickRule(rules, { text: '1', now, lastAutoReplyAt: justNow }), null);
+  // Con el menú abierto: la opción, aunque haya cooldown
+  assert.equal(pickRule(rules, { text: '1', now, lastAutoReplyAt: justNow, lastAutoRuleId: 'menu' })?.id, 'v');
+  assert.equal(pickRule(rules, { text: 'hola', now, lastAutoReplyAt: justNow, lastAutoRuleId: 'menu' })?.id, 'x');
+  // Ventana vencida: el menú ya no está abierto
+  const expired = new Date(now - FOLLOW_UP_WINDOW_MS - 1000);
+  // …y el cooldown de 60 min de la regla común sigue corriendo
+  assert.equal(pickRule(rules, { text: '1', now, lastAutoReplyAt: expired, lastAutoRuleId: 'menu' }), null);
+  const old = new Date(now - 2 * 3600_000);
+  assert.equal(pickRule(rules, { text: '1', now, lastAutoReplyAt: old, lastAutoRuleId: 'menu' })?.id, 'menu');
+  // Bot en pausa: nada
+  assert.equal(pickRule(rules, { text: '1', now, botPausedUntil: new Date(now.getTime() + 1000) }), null);
+  assert.equal(pickRule(rules, { text: '1', now, botPausedUntil: new Date(now.getTime() - 1000) })?.id, 'menu');
+
+  // Contexto: el menú queda abierto al responder con él o con una opción
+  assert.equal(nextMenuContext(menu, rules), 'menu');
+  assert.equal(nextMenuContext(ventas, rules), 'menu');
+  // Una opción con sub-opciones pasa a ser el menú
+  assert.equal(nextMenuContext(ventas, [...rules, { ...base, id: 'sub', afterRuleId: 'v' }]), 'v');
+});

@@ -9,6 +9,7 @@ import {
   scheduleAllows,
   isValidTimeZone,
   checkRegexPattern,
+  pickRule,
 } from '../services/automationRules.js';
 import {
   BUSINESS_ID_REGEX,
@@ -47,6 +48,10 @@ const ruleSchema = z
     cooldownMinutes: z.number().int().min(0).max(10080).default(60),
     ignoreGroups: z.boolean().default(true),
     priority: z.number().int().min(0).max(1000).default(0),
+    // Opción de menú: solo responde justo después de la regla `afterRuleId`
+    afterRuleId: z.string().uuid('Regla inválida').nullish(),
+    addTagId: z.string().uuid('Etiqueta inválida').nullish(),
+    pauseMinutes: z.number().int().min(0).max(10080).default(0),
   })
   .superRefine((rule, ctx) => {
     if (['contains', 'exact', 'starts_with'].includes(rule.matchType) && !rule.keywords.length) {
@@ -70,6 +75,54 @@ const serialize = (rule) => ({
   businessId: rule.business?.businessId,
   business: undefined,
 });
+
+const MAX_MENU_DEPTH = 3;
+
+/**
+ * Valida las referencias de una regla: el menú tiene que ser del mismo número,
+ * sin ciclos ni más de 3 niveles; la etiqueta tiene que ser del usuario.
+ * Responde el error y devuelve false si algo no va.
+ */
+async function checkRuleRefs(req, res, { businessInternalId, ruleId = null, afterRuleId, addTagId }) {
+  if (afterRuleId) {
+    if (afterRuleId === ruleId) {
+      res.status(400).json({ error: 'Una regla no puede ser opción de sí misma', code: 'VALIDATION' });
+      return false;
+    }
+    // Subir por la cadena de menús: no puede pasar por esta regla (ciclo)
+    let current = afterRuleId;
+    for (let depth = 1; current; depth++) {
+      const parent = await prisma.autoReplyRule.findFirst({
+        where: { id: current, businessId: businessInternalId },
+        select: { id: true, afterRuleId: true },
+      });
+      if (!parent) {
+        res.status(404).json({
+          error: 'La regla del menú no existe o es de otro número',
+          code: 'RULE_NOT_FOUND',
+        });
+        return false;
+      }
+      if (parent.afterRuleId === ruleId && ruleId) {
+        res.status(400).json({ error: 'Ese menú depende de esta misma regla', code: 'VALIDATION' });
+        return false;
+      }
+      if (depth >= MAX_MENU_DEPTH - 1 && parent.afterRuleId) {
+        res.status(400).json({ error: `Los menús admiten hasta ${MAX_MENU_DEPTH} niveles`, code: 'VALIDATION' });
+        return false;
+      }
+      current = parent.afterRuleId;
+    }
+  }
+  if (addTagId) {
+    const tag = await prisma.tag.findFirst({ where: { id: addTagId, userId: req.user.id } });
+    if (!tag) {
+      res.status(404).json({ error: 'Etiqueta no encontrada', code: 'TAG_NOT_FOUND' });
+      return false;
+    }
+  }
+  return true;
+}
 
 /**
  * GET /automations?businessId= — Reglas del usuario
@@ -101,6 +154,12 @@ router.post('/', async (req, res) => {
   if (!business) return;
 
   const { businessId, businessHours, ...data } = parsed.data;
+  const refsOk = await checkRuleRefs(req, res, {
+    businessInternalId: business.id,
+    afterRuleId: data.afterRuleId,
+    addTagId: data.addTagId,
+  });
+  if (!refsOk) return;
   const rule = await prisma.autoReplyRule.create({
     data: { ...data, businessHours: businessHours ?? undefined, businessId: business.id },
     include: { business: { select: { businessId: true } } },
@@ -132,6 +191,13 @@ router.patch('/:id', async (req, res) => {
   if (!parsed.success) return sendValidationError(res, parsed.error);
 
   const { businessId, businessHours, ...data } = parsed.data;
+  const refsOk = await checkRuleRefs(req, res, {
+    businessInternalId: existing.businessId,
+    ruleId: existing.id,
+    afterRuleId: data.afterRuleId,
+    addTagId: data.addTagId,
+  });
+  if (!refsOk) return;
   const rule = await prisma.autoReplyRule.update({
     where: { id: existing.id },
     data: { ...data, businessHours: businessHours ?? undefined },
@@ -147,6 +213,7 @@ router.patch('/:id', async (req, res) => {
 router.delete('/:id', async (req, res) => {
   const existing = await loadOwnedRule(req, res);
   if (!existing) return;
+  // Las opciones del menú se borran con él (cascada)
   await prisma.autoReplyRule.delete({ where: { id: existing.id } });
   await audit(req, 'automation.delete', existing.business.businessId, { ruleId: existing.id });
   res.json({ message: 'Regla eliminada' });
@@ -160,12 +227,14 @@ const testSchema = z.object({
   businessId: z.string().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
   text: z.string().max(4096).default(''),
   isFirstMessage: z.boolean().default(false),
+  // Simular que el contacto acaba de recibir este menú
+  afterRuleId: z.string().uuid().nullish(),
 });
 
 router.post('/test', async (req, res) => {
   const parsed = testSchema.safeParse(req.body || {});
   if (!parsed.success) return sendValidationError(res, parsed.error);
-  const { businessId, text, isFirstMessage } = parsed.data;
+  const { businessId, text, isFirstMessage, afterRuleId } = parsed.data;
   const business = await requireOwnership(businessId, req.user.id, res);
   if (!business) return;
 
@@ -178,11 +247,20 @@ router.post('/test', async (req, res) => {
   const evaluated = rules.map((r) => ({
     id: r.id,
     name: r.name,
+    afterRuleId: r.afterRuleId,
     matches: ruleMatches(r, text, { isFirstMessage }),
     scheduleOk: scheduleAllows(r, now),
   }));
 
-  const winner = rules.find((r, i) => evaluated[i].matches && evaluated[i].scheduleOk);
+  // Misma elección que el motor. Con afterRuleId se simula que ese menú se acaba
+  // de enviar (sus opciones primero; las reglas comunes, sujetas a su cooldown)
+  const winner = pickRule(rules, {
+    text,
+    isFirstMessage,
+    lastAutoRuleId: afterRuleId ?? null,
+    lastAutoReplyAt: afterRuleId ? now : null,
+    now,
+  });
 
   res.json({
     automationsEnabled: business.automationsEnabled,

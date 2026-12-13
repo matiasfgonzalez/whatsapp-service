@@ -23,6 +23,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- Menús y acciones en automatizaciones: `afterRuleId` (opciones de un menú: responden solo si el contacto acaba de recibirlo, 30 min, sin cooldown, hasta 3 niveles, sin ciclos), `addTagId` (poner etiqueta) y `pauseMinutes` (pausar el bot en la conversación). Pausa manual con `PATCH /chats/:id { botPausedUntil }`. El simulador elige igual que el motor. Migración `20261213170631_rule_menus_actions`.
 - `POST /whatsapp/send-media`: enviar un archivo a un número (no hace falta conversación previa), para la API y el panel.
 - Errores de validación genéricos en castellano (campo obligatorio, tipo inválido, fecha inválida) en toda la API.
 - Webhooks salientes (`/api/v1/webhooks`): eventos `message.received`, `message.sent`, `message.status`, `session.status`; firma `X-Centralita-Signature` (HMAC-SHA256 con timestamp); cola persistente con reintentos (30 s → 6 h), desactivación automática tras 20 fallas seguidas, prueba (`ping`), historial de entregas y reenvío, rotación de secreto (guardado cifrado). Protección SSRF: sin redirecciones y sin destinos en la red interna, validado al guardar y al conectar. Migración `20261213164756_webhooks`.
