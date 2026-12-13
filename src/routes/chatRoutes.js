@@ -99,7 +99,9 @@ router.get('/:chatId', async (req, res) => {
 
 /**
  * GET /chats/:chatId/messages — Mensajes paginados hacia atrás.
- * Query: before (ISO), limit (1-100). Devuelve en orden cronológico ascendente.
+ * Query: before (ISO), beforeId (id del mensaje más viejo ya cargado), limit (1-100).
+ * Con beforeId el cursor es (timestamp, id): no se saltean mensajes del mismo segundo.
+ * Devuelve en orden cronológico ascendente.
  */
 router.get('/:chatId/messages', async (req, res) => {
   const chat = await loadOwnedChat(req, res);
@@ -107,13 +109,23 @@ router.get('/:chatId/messages', async (req, res) => {
 
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
   const before = typeof req.query.before === 'string' ? new Date(req.query.before) : null;
+  const beforeId = typeof req.query.beforeId === 'string' ? req.query.beforeId : null;
+  const validBefore = before && !isNaN(before);
+
+  const cursor = !validBefore
+    ? {}
+    : beforeId
+      ? {
+          OR: [
+            { timestamp: { lt: before } },
+            { timestamp: before, id: { lt: beforeId } },
+          ],
+        }
+      : { timestamp: { lt: before } };
 
   const rows = await prisma.message.findMany({
-    where: {
-      chatId: chat.id,
-      ...(before && !isNaN(before) && { timestamp: { lt: before } }),
-    },
-    orderBy: { timestamp: 'desc' },
+    where: { chatId: chat.id, ...cursor },
+    orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
     take: limit,
   });
 
