@@ -56,3 +56,14 @@ test('describeQuote: texto, adjunto con caption y autor por número', async () =
   const bare = await describeQuote({ _data: { quotedStanzaID: 'Y', quotedMsg: { type: 'ptt' } } }, null);
   assert.equal(bare.quotedBody, 'Nota de voz');
 });
+
+test('el bot se pausa cuando responde una persona (no automático, reciente)', async () => {
+  const { shouldPauseForHuman } = await import('../src/services/messageStore.js');
+  const now = Date.parse('2026-03-10T12:00:00Z');
+  const recent = new Date(now - 10_000);
+  assert.equal(shouldPauseForHuman({ takeoverMinutes: 60, automated: false, timestamp: recent, now }), true);
+  assert.equal(shouldPauseForHuman({ takeoverMinutes: 60, automated: true, timestamp: recent, now }), false);
+  assert.equal(shouldPauseForHuman({ takeoverMinutes: 0, automated: false, timestamp: recent, now }), false);
+  // Historial importado (viejo): no pausa
+  assert.equal(shouldPauseForHuman({ takeoverMinutes: 60, automated: false, timestamp: new Date(now - 3600_000), now }), false);
+});

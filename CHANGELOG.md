@@ -23,6 +23,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- Derivación automática a una persona: cuando alguien responde a mano (panel, teléfono o API) el bot se pausa en esa conversación `humanTakeoverMinutes` (por número, 60 por defecto, 0 = nunca). No acorta pausas más largas ni reacciona a historial importado. Migración `20261213171430_human_takeover`.
 - Menús y acciones en automatizaciones: `afterRuleId` (opciones de un menú: responden solo si el contacto acaba de recibirlo, 30 min, sin cooldown, hasta 3 niveles, sin ciclos), `addTagId` (poner etiqueta) y `pauseMinutes` (pausar el bot en la conversación). Pausa manual con `PATCH /chats/:id { botPausedUntil }`. El simulador elige igual que el motor. Migración `20261213170631_rule_menus_actions`.
 - `POST /whatsapp/send-media`: enviar un archivo a un número (no hace falta conversación previa), para la API y el panel.
 - Errores de validación genéricos en castellano (campo obligatorio, tipo inválido, fecha inválida) en toda la API.

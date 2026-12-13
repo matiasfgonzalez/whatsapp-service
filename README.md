@@ -631,7 +631,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `POST`   | `/logout`                     | Desvincula el dispositivo (requiere QR nuevo) |
 | `GET`    | `/businesses`                 | Sesiones con estado, teléfono, chats y no leídos |
 | `GET`    | `/businesses/:businessId`     | Detalle de una sesión |
-| `PATCH`  | `/businesses/:businessId`     | `{ name?, automationsEnabled? }` |
+| `PATCH`  | `/businesses/:businessId`     | `{ name?, automationsEnabled?, humanTakeoverMinutes? }` — `humanTakeoverMinutes` (por defecto 60, 0 = nunca): si responde una persona (panel, teléfono o API), el bot se pausa ese tiempo en esa conversación |
 | `DELETE` | `/businesses/:businessId`     | Desvincula, borra credenciales locales y desactiva (el historial queda) |
 
 **Bandeja (`/api/v1/chats`)** — todos los mensajes (entrantes, salientes, enviados desde el teléfono) se guardan en la DB.

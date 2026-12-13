@@ -59,6 +59,7 @@ export async function resolveBusiness(businessId) {
       userId: true,
       businessId: true,
       automationsEnabled: true,
+      humanTakeoverMinutes: true,
     },
   });
   if (business) businessCache.set(businessId, business);
@@ -238,6 +239,27 @@ export function markAutomatedSend(businessId, waChatId) {
 export function isAutomatedOutgoing(businessId, waChatIds, source) {
   if (source) return AUTOMATED_SOURCES.has(source);
   return waChatIds.some((id) => id && pendingAutomated.has(automatedKey(businessId, id)));
+}
+
+// Mensajes salientes más viejos que esto (historial importado) no pausan el bot
+const TAKEOVER_MAX_AGE_MS = 5 * 60 * 1000;
+
+/** ¿Un saliente hecho por una persona debe pausar las respuestas automáticas? */
+export function shouldPauseForHuman({ takeoverMinutes, automated, timestamp, now = Date.now() }) {
+  if (!takeoverMinutes || automated) return false;
+  return now - new Date(timestamp).getTime() < TAKEOVER_MAX_AGE_MS;
+}
+
+/** Pausa el bot en el chat (nunca acorta una pausa más larga ya puesta) */
+async function pauseBotFor(chat, minutes) {
+  const until = new Date(Date.now() + minutes * 60 * 1000);
+  await prisma.chat
+    .updateMany({
+      where: { id: chat.id, OR: [{ botPausedUntil: null }, { botPausedUntil: { lt: until } }] },
+      data: { botPausedUntil: until },
+    })
+    .catch((err) => console.warn('⚠️  No se pudo pausar el bot del chat:', err.message));
+  chat.botPausedUntil = until;
 }
 
 async function touchChat(
@@ -444,6 +466,19 @@ export async function saveWaMessage(
       });
 
   if (!chat) return null;
+
+  // Respondió una persona: el bot deja de contestar en este chat un rato
+  if (
+    !existing &&
+    !incoming &&
+    shouldPauseForHuman({
+      takeoverMinutes: business.humanTakeoverMinutes,
+      automated: isAutomatedOutgoing(businessId, [rawChatId, waChatId], source),
+      timestamp,
+    })
+  ) {
+    await pauseBotFor(chat, business.humanTakeoverMinutes);
+  }
 
   const message = await upsertMessage(
     {

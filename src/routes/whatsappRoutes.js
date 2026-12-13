@@ -349,6 +349,7 @@ router.get('/businesses', async (req, res) => {
         createdAt: b.createdAt,
         lastConnected: b.lastConnected,
         automationsEnabled: b.automationsEnabled,
+        humanTakeoverMinutes: b.humanTakeoverMinutes,
         sessionStatus: status,
         connected: status === 'connected',
         error: whatsappManager.getSessionError(b.businessId),
@@ -376,6 +377,7 @@ router.get('/businesses/:businessId', ownsParam, (req, res) => {
     createdAt: b.createdAt,
     lastConnected: b.lastConnected,
     automationsEnabled: b.automationsEnabled,
+    humanTakeoverMinutes: b.humanTakeoverMinutes,
     sessionStatus: status,
     connected: status === 'connected',
     error: whatsappManager.getSessionError(b.businessId),
@@ -386,6 +388,7 @@ const patchBusinessSchema = z
   .object({
     name: z.string().trim().min(1).max(100).optional(),
     automationsEnabled: z.boolean().optional(),
+    humanTakeoverMinutes: z.number().int().min(0).max(10080).optional(),
   })
   .refine((d) => Object.keys(d).length > 0, 'No hay cambios para guardar');
 
@@ -406,6 +409,7 @@ router.patch('/businesses/:businessId', ownsParam, async (req, res) => {
     businessId: updated.businessId,
     name: updated.name,
     automationsEnabled: updated.automationsEnabled,
+    humanTakeoverMinutes: updated.humanTakeoverMinutes,
   });
 });
 

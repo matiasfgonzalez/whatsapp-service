@@ -47,7 +47,9 @@ model Business {
   lastConnected DateTime? @map("last_connected")
 
   // Automatización: switch general de la sesión
-  automationsEnabled Boolean @default(true) @map("automations_enabled")
+  automationsEnabled   Boolean @default(true) @map("automations_enabled")
+  // Si responde una persona (panel, teléfono o API), el bot se pausa en ese chat estos minutos (0 = nunca)
+  humanTakeoverMinutes Int     @default(60) @map("human_takeover_minutes")
 
   user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   chats             Chat[]
