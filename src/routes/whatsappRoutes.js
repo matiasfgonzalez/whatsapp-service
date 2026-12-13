@@ -18,14 +18,15 @@ import {
   requestSource,
   audit,
 } from '../lib/routeHelpers.js';
+import { receiveFile, uploadedFile } from '../lib/upload.js';
 
 const router = express.Router();
 
 const sendSchema = z.object({
-  businessId: z.string().trim().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
-  to: z.string().trim().min(1, 'Campo "to" es obligatorio'),
+  businessId: z.string({ required_error: 'Campo "businessId" es obligatorio' }).trim().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
+  to: z.string({ required_error: 'Campo "to" es obligatorio' }).trim().min(1, 'Campo "to" es obligatorio'),
   message: z
-    .string()
+    .string({ required_error: 'Campo "message" es obligatorio' })
     .trim()
     .min(1, 'Campo "message" es obligatorio')
     .max(4096, 'El mensaje no puede superar 4096 caracteres'),
@@ -139,6 +140,39 @@ router.post('/send', ownsBody, async (req, res) => {
     });
     await audit(req, 'message.send', businessId, { to });
     res.json({ success: true, data });
+  } catch (err) {
+    sendManagerError(res, err);
+  }
+});
+
+const sendMediaSchema = z.object({
+  businessId: z.string({ required_error: 'Campo "businessId" es obligatorio' }).trim().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
+  to: z.string({ required_error: 'Campo "to" es obligatorio' }).trim().min(1, 'Campo "to" es obligatorio'),
+  caption: z.string().trim().max(1024, 'El texto no puede superar 1024 caracteres').optional(),
+});
+
+/**
+ * POST /send-media — Enviar un archivo a un número (multipart/form-data)
+ * Campos: businessId, to, file, caption?
+ */
+router.post('/send-media', receiveFile, ownsBody, async (req, res) => {
+  const parsed = sendMediaSchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+  const file = uploadedFile(req);
+  if (!file) return res.status(400).json({ error: 'Falta el archivo', code: 'VALIDATION' });
+  const { businessId, to, caption } = parsed.data;
+
+  try {
+    const data = await whatsappManager.sendMedia(businessId, to, file, {
+      caption: caption || undefined,
+      source: requestSource(req),
+    });
+    await audit(req, 'message.send', businessId, {
+      to,
+      attachment: file.filename,
+      size: file.buffer.length,
+    });
+    res.status(201).json({ success: true, data });
   } catch (err) {
     sendManagerError(res, err);
   }

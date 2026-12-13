@@ -625,6 +625,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `GET`    | `/contacts/:businessId`       | Contactos (`?search=&limit=`, `limit=0` = todos) |
 | `POST`   | `/send`                       | `{ businessId, to, message }` — valida que el número tenga WhatsApp |
 | `POST`   | `/send-message`               | `{ to, message }` — usa la primera sesión conectada |
+| `POST`   | `/send-media`                 | Archivo a un número (multipart): `businessId`, `to`, `file`, `caption?`. Máx. `MEDIA_UPLOAD_MAX_MB`. Ej.: `curl -H "x-api-key: …" -F businessId=mi-negocio -F to=5491112345678 -F file=@factura.pdf -F caption="Tu factura" …/api/v1/whatsapp/send-media` |
 | `POST`   | `/sync/:businessId`           | Importa chats y mensajes recientes desde el teléfono |
 | `POST`   | `/restart`                    | Reinicia el navegador conservando la vinculación |
 | `POST`   | `/logout`                     | Desvincula el dispositivo (requiere QR nuevo) |
