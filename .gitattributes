@@ -1,2 +1,3 @@
 # patch-package necesita los parches con finales de línea LF
 patches/*.patch text eol=lf
+prisma/migrations/**/*.sql text eol=lf
