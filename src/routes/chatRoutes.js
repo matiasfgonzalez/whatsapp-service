@@ -31,15 +31,29 @@ const chatSelect = {
   lastMessage: true,
   archived: true,
   business: { select: { businessId: true, name: true } },
+  tags: {
+    select: { tag: { select: { id: true, name: true, color: true } } },
+    orderBy: { createdAt: 'asc' },
+  },
 };
+
+/** Aplana la relación chat ↔ etiqueta: `tags: [{ id, name, color }]` */
+const serializeChat = ({ tags, ...chat }) => ({
+  ...chat,
+  tags: (tags || []).map((t) => t.tag),
+});
 
 /**
  * Carga un chat verificando que pertenezca al usuario. Responde 404 si no.
+ * Con `detail` incluye etiquetas y cantidad de notas.
  */
-async function loadOwnedChat(req, res) {
+async function loadOwnedChat(req, res, { detail = false } = {}) {
   const chat = await prisma.chat.findFirst({
     where: { id: req.params.chatId, business: { userId: req.user.id, active: true } },
-    include: { business: { select: { id: true, businessId: true, name: true } } },
+    include: {
+      business: { select: { id: true, businessId: true, name: true } },
+      ...(detail && { tags: chatSelect.tags, _count: { select: { notes: true } } }),
+    },
   });
   if (!chat) {
     res.status(404).json({ error: 'Conversación no encontrada', code: 'CHAT_NOT_FOUND' });
@@ -50,10 +64,11 @@ async function loadOwnedChat(req, res) {
 
 /**
  * GET /chats — Conversaciones del usuario, más recientes primero.
- * Query: businessId?, search?, filter=all|unread|archived, limit (1-100), cursor (ISO de lastMessageAt)
+ * Query: businessId?, search?, filter=all|unread|archived, tag? (id de etiqueta),
+ *        limit (1-100), cursor (ISO de lastMessageAt)
  */
 router.get('/', async (req, res) => {
-  const { businessId, search, filter = 'all', cursor } = req.query;
+  const { businessId, search, filter = 'all', cursor, tag } = req.query;
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 40, 1), 100);
 
   const where = {
@@ -64,6 +79,7 @@ router.get('/', async (req, res) => {
     },
     archived: filter === 'archived',
     ...(filter === 'unread' && { unreadCount: { gt: 0 } }),
+    ...(typeof tag === 'string' && tag && { tags: { some: { tagId: tag } } }),
   };
   if (typeof cursor === 'string' && cursor) {
     const cursorDate = new Date(cursor);
@@ -91,7 +107,7 @@ router.get('/', async (req, res) => {
 
   const last = chats.at(-1);
   res.json({
-    chats,
+    chats: chats.map(serializeChat),
     nextCursor: chats.length === limit && last?.lastMessageAt ? last.lastMessageAt : null,
   });
 });
@@ -100,10 +116,12 @@ router.get('/', async (req, res) => {
  * GET /chats/:chatId — Detalle de una conversación
  */
 router.get('/:chatId', async (req, res) => {
-  const chat = await loadOwnedChat(req, res);
+  const chat = await loadOwnedChat(req, res, { detail: true });
   if (!chat) return;
+  const { _count, ...rest } = chat;
   res.json({
-    ...chat,
+    ...serializeChat(rest),
+    notesCount: _count.notes,
     sessionStatus: whatsappManager.getSessionStatus(chat.business.businessId),
   });
 });
@@ -421,11 +439,135 @@ router.patch('/:chatId', async (req, res) => {
     data: parsed.data,
     select: chatSelect,
   });
+  const payload = serializeChat(updated);
   bus.publish('chat.updated', chat.business.businessId, {
-    chat: updated,
+    chat: payload,
     userId: req.user.id,
   });
+  res.json(payload);
+});
+
+const chatTagsSchema = z.object({
+  tagIds: z.array(z.string().uuid('Etiqueta inválida')).max(20, 'Máximo 20 etiquetas por conversación'),
+});
+
+/**
+ * PUT /chats/:chatId/tags — Reemplaza las etiquetas de la conversación { tagIds: [] }
+ */
+router.put('/:chatId/tags', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+
+  const parsed = chatTagsSchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+  const tagIds = [...new Set(parsed.data.tagIds)];
+
+  const owned = await prisma.tag.count({ where: { id: { in: tagIds }, userId: req.user.id } });
+  if (owned !== tagIds.length) {
+    return res.status(404).json({ error: 'Etiqueta no encontrada', code: 'TAG_NOT_FOUND' });
+  }
+
+  await prisma.$transaction([
+    prisma.chatTag.deleteMany({ where: { chatId: chat.id, tagId: { notIn: tagIds } } }),
+    prisma.chatTag.createMany({
+      data: tagIds.map((tagId) => ({ chatId: chat.id, tagId })),
+      skipDuplicates: true,
+    }),
+  ]);
+
+  const updated = await prisma.chat.findUnique({ where: { id: chat.id }, select: chatSelect });
+  const payload = serializeChat(updated);
+  bus.publish('chat.updated', chat.business.businessId, { chat: payload, userId: req.user.id });
+  res.json(payload);
+});
+
+const noteSelect = {
+  id: true,
+  body: true,
+  createdAt: true,
+  updatedAt: true,
+  user: { select: { id: true, name: true, imageUrl: true } },
+};
+
+/**
+ * GET /chats/:chatId/notes — Notas internas (no se envían al cliente), más nuevas primero
+ */
+router.get('/:chatId/notes', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  const notes = await prisma.chatNote.findMany({
+    where: { chatId: chat.id },
+    orderBy: { createdAt: 'desc' },
+    take: 200,
+    select: noteSelect,
+  });
+  res.json(notes);
+});
+
+const noteSchema = z.object({
+  body: z
+    .string()
+    .trim()
+    .min(1, 'La nota no puede estar vacía')
+    .max(2000, 'La nota no puede superar 2000 caracteres'),
+});
+
+/**
+ * POST /chats/:chatId/notes — Agregar nota interna { body }
+ */
+router.post('/:chatId/notes', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  const parsed = noteSchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+
+  const note = await prisma.chatNote.create({
+    data: { chatId: chat.id, userId: req.user.id, body: parsed.data.body },
+    select: noteSelect,
+  });
+  res.status(201).json(note);
+});
+
+async function loadOwnedNote(req, res, chat) {
+  const note = await prisma.chatNote.findFirst({
+    where: { id: req.params.noteId, chatId: chat.id },
+  });
+  if (!note) {
+    res.status(404).json({ error: 'Nota no encontrada', code: 'NOTE_NOT_FOUND' });
+    return null;
+  }
+  return note;
+}
+
+/**
+ * PATCH /chats/:chatId/notes/:noteId — Editar nota { body }
+ */
+router.patch('/:chatId/notes/:noteId', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  const note = await loadOwnedNote(req, res, chat);
+  if (!note) return;
+  const parsed = noteSchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+
+  const updated = await prisma.chatNote.update({
+    where: { id: note.id },
+    data: { body: parsed.data.body },
+    select: noteSelect,
+  });
   res.json(updated);
+});
+
+/**
+ * DELETE /chats/:chatId/notes/:noteId
+ */
+router.delete('/:chatId/notes/:noteId', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  const note = await loadOwnedNote(req, res, chat);
+  if (!note) return;
+  await prisma.chatNote.delete({ where: { id: note.id } });
+  res.json({ message: 'Nota eliminada' });
 });
 
 export default router;

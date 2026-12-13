@@ -21,6 +21,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- Mini-CRM: etiquetas por usuario (`/tags`, colores, nombre único sin distinguir mayúsculas), `PUT /chats/:id/tags`, filtro `?tag=` en `GET /chats` y notas internas por conversación (`/chats/:id/notes`). Migración `20261213162459_chat_tags_notes`.
 - Envío de adjuntos: `POST /chats/:id/attachments` (multipart: `file`, `caption?`, `replyTo?`), límite `MEDIA_UPLOAD_MAX_MB`; el archivo queda guardado al enviarlo. (`29f3115`)
 - Responder citando: `replyTo` en `POST /chats/:id/messages`; los mensajes guardan la cita (`quoted*`). Migración `20261213000000_message_quote`. (`d4ace8f`)
 - `npm start`/`npm run dev` aplican migraciones pendientes al arrancar; `npm run migrate`. (`c0c958d`)

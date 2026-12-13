@@ -20,6 +20,7 @@ import scheduleRoutes from './routes/scheduleRoutes.js';
 import statsRoutes from './routes/statsRoutes.js';
 import auditRoutes from './routes/auditRoutes.js';
 import eventRoutes from './routes/eventRoutes.js';
+import tagRoutes from './routes/tagRoutes.js';
 import { startAutomationEngine } from './services/automationEngine.js';
 import { startScheduler, stopScheduler } from './services/scheduler.js';
 import { getConfigWarnings } from './lib/config.js';
@@ -112,6 +113,7 @@ app.use('/api/v1/automations', ...authed, automationRoutes);
 app.use('/api/v1/scheduled', ...authed, scheduleRoutes);
 app.use('/api/v1/stats', ...authed, statsRoutes);
 app.use('/api/v1/audit-logs', ...authed, auditRoutes);
+app.use('/api/v1/tags', ...authed, tagRoutes);
 app.use('/api/v1/events', authApiKeyOrClerk, eventRoutes);
 
 // Mantener ruta legacy por compatibilidad (solo API Key)

@@ -25,6 +25,8 @@ model User {
   businesses Business[]
   auditLogs  AuditLog[]
   templates  Template[]
+  tags       Tag[]
+  chatNotes  ChatNote[]
 
   @@map("users")
 }
@@ -73,8 +75,10 @@ model Chat {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
-  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  business Business   @relation(fields: [businessId], references: [id], onDelete: Cascade)
   messages Message[]
+  tags     ChatTag[]
+  notes    ChatNote[]
 
   @@unique([businessId, waChatId])
   @@index([businessId, lastMessageAt])
@@ -229,4 +233,50 @@ model AuditLog {
   @@index([action])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+// ─── Mini-CRM: etiquetas y notas internas ────────────────
+
+/// Etiqueta de conversación del usuario (ej. "Presupuesto", "Pagado", "Reclamo")
+model Tag {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  name      String
+  color     String   @default("green") // nombre de color de la paleta del panel
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chats ChatTag[]
+
+  @@unique([userId, name])
+  @@map("tags")
+}
+
+model ChatTag {
+  chatId    String   @map("chat_id")
+  tagId     String   @map("tag_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  chat Chat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([chatId, tagId])
+  @@index([tagId])
+  @@map("chat_tags")
+}
+
+/// Nota interna sobre una conversación: no se envía por WhatsApp
+model ChatNote {
+  id        String   @id @default(uuid())
+  chatId    String   @map("chat_id")
+  userId    String   @map("user_id") // autor
+  body      String
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  chat Chat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([chatId, createdAt])
+  @@map("chat_notes")
 }

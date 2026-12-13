@@ -636,14 +636,27 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 
 | Método  | Ruta                  | Descripción |
 | ------- | --------------------- | ----------- |
-| `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|archived&cursor=` |
-| `GET`   | `/:chatId`            | Detalle |
-| `GET`   | `/:chatId/messages`   | Mensajes `?before=<ISO>&limit=` (orden cronológico) |
+| `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|archived&tag=<tagId>&cursor=`. Cada chat trae `tags: [{ id, name, color }]` |
+| `GET`   | `/:chatId`            | Detalle (incluye `tags` y `notesCount`) |
+| `GET`   | `/:chatId/messages`   | Mensajes `?before=<ISO>&beforeId=&limit=` (orden cronológico) |
 | `POST`  | `/:chatId/attachments` | Enviar archivo (multipart): `file`, `caption?`, `replyTo?`. Máx. `MEDIA_UPLOAD_MAX_MB` |
 | `POST`  | `/:chatId/messages`   | Responder `{ body, replyTo?, quotedMessageId? }`. `replyTo` = id interno de un mensaje del chat a citar; `quotedMessageId` = id de WhatsApp. Los mensajes traen `quotedKey`, `quotedBody`, `quotedAuthor`, `quotedFromMe` |
 | `POST`  | `/:chatId/read`       | Marca leído (DB + tildes azules en WhatsApp) |
 | `POST`  | `/:chatId/sync`       | Importa historial de esa conversación |
 | `PATCH` | `/:chatId`            | `{ archived?, name? }` |
+| `PUT`   | `/:chatId/tags`       | Reemplaza las etiquetas `{ tagIds: [] }` (máx. 20) |
+| `GET`   | `/:chatId/notes`      | Notas internas (nunca se envían al contacto), más nuevas primero |
+| `POST`  | `/:chatId/notes`      | `{ body }` (máx. 2000) |
+| `PATCH` / `DELETE` | `/:chatId/notes/:noteId` | Editar `{ body }` / borrar nota |
+
+**Etiquetas (`/api/v1/tags`)** — por usuario; nombre único sin distinguir mayúsculas, hasta 50.
+
+| Método   | Ruta   | Descripción |
+| -------- | ------ | ----------- |
+| `GET`    | `/`    | Etiquetas con `chats` (cantidad de conversaciones) |
+| `POST`   | `/`    | `{ name, color? }` — `color`: `green\|blue\|amber\|red\|purple\|pink\|teal\|gray` |
+| `PATCH`  | `/:id` | `{ name?, color? }` |
+| `DELETE` | `/:id` | Borra la etiqueta y la quita de todas las conversaciones |
 
 **Automatizaciones, programados, plantillas, métricas**
 
