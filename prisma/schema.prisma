@@ -108,6 +108,12 @@ model Message {
   author        String? // en grupos: quién lo envió
   authorName    String?  @map("author_name") // en grupos: nombre de quien escribió
   authorPhone   String?  @map("author_phone") // en grupos: su número (si WhatsApp lo informa)
+  // Respuesta citando otro mensaje: copia del citado (puede no estar en la base)
+  quotedKey     String?  @map("quoted_key") // id corto del citado (parte final del id de WhatsApp)
+  quotedBody    String?  @map("quoted_body") // vista previa del texto citado
+  quotedType    String?  @map("quoted_type")
+  quotedAuthor  String?  @map("quoted_author") // nombre o número de quien escribió el citado
+  quotedFromMe  Boolean? @map("quoted_from_me") // el citado lo enviamos nosotros
   timestamp     DateTime @default(now())
   createdAt     DateTime @default(now()) @map("created_at")
 

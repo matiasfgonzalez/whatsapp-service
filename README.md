@@ -639,7 +639,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|archived&cursor=` |
 | `GET`   | `/:chatId`            | Detalle |
 | `GET`   | `/:chatId/messages`   | Mensajes `?before=<ISO>&limit=` (orden cronológico) |
-| `POST`  | `/:chatId/messages`   | Responder `{ body, quotedMessageId? }` |
+| `POST`  | `/:chatId/messages`   | Responder `{ body, replyTo?, quotedMessageId? }`. `replyTo` = id interno de un mensaje del chat a citar; `quotedMessageId` = id de WhatsApp. Los mensajes traen `quotedKey`, `quotedBody`, `quotedAuthor`, `quotedFromMe` |
 | `POST`  | `/:chatId/read`       | Marca leído (DB + tildes azules en WhatsApp) |
 | `POST`  | `/:chatId/sync`       | Importa historial de esa conversación |
 | `PATCH` | `/:chatId`            | `{ archived?, name? }` |

@@ -94,6 +94,49 @@ const previewOf = (body, type, { duration, filename } = {}) => {
 };
 
 /**
+ * Datos del mensaje citado (respuestas). Se toman de los datos crudos de
+ * WhatsApp Web sin llamadas extra; si el citado está guardado en el chat se
+ * usa para saber quién lo escribió.
+ * @param {object} msg Message de whatsapp-web.js
+ * @param {string|null} chatId id interno del chat (para buscar el citado)
+ */
+export async function describeQuote(msg, chatId) {
+  const data = msg?._data || {};
+  const quoted = data.quotedMsg;
+  const quotedKey = typeof data.quotedStanzaID === 'string' ? data.quotedStanzaID : null;
+  if (!quoted && !quotedKey) return {};
+
+  const type = quoted?.type || 'chat';
+  // En adjuntos, `body` trae la miniatura en base64: el texto útil es el caption
+  const text = type === 'chat' ? quoted?.body : quoted?.caption;
+  const quote = {
+    quotedKey,
+    quotedType: type,
+    quotedBody: previewOf(typeof text === 'string' ? text : '', type, { filename: quoted?.filename }),
+    quotedAuthor: null,
+    quotedFromMe: null,
+  };
+
+  const stored =
+    chatId && quotedKey
+      ? await prisma.message
+          .findFirst({
+            where: { chatId, waMessageId: { endsWith: `_${quotedKey}` } },
+            select: { direction: true, authorName: true, authorPhone: true },
+          })
+          .catch(() => null)
+      : null;
+  if (stored) {
+    quote.quotedFromMe = stored.direction === 'out';
+    quote.quotedAuthor = stored.direction === 'out' ? null : stored.authorName || stored.authorPhone;
+  } else {
+    const participant = serializeId(data.quotedParticipant);
+    if (participant?.endsWith('@c.us')) quote.quotedAuthor = participant.split('@')[0];
+  }
+  return quote;
+}
+
+/**
  * Campos de adjunto / ubicación a partir del mensaje de whatsapp-web.js.
  * En ubicaciones, `body` trae la miniatura JPEG en base64: se reemplaza por
  * nombre y dirección del lugar.
@@ -420,6 +463,7 @@ export async function saveWaMessage(
       status: incoming ? 'received' : ackToStatus(msg.ack),
       source: incoming ? null : source || 'phone',
       ...authorInfo,
+      ...(await describeQuote(msg, chat.id)),
       timestamp,
     },
     // Si ya existía, solo completar el origen cuando nos lo indican

@@ -11,6 +11,7 @@ import { EventEmitter } from 'events';
  *   session.status   → { status, qr? }
  *   message.new      → mensaje persistido (entrante o saliente)
  *   message.status   → { id, waMessageId, status }
+ *   message.updated  → { message, chatId } mensaje modificado (p.ej. se completó la cita)
  *   chat.updated     → chat actualizado (unread, preview, etc)
  */
 class EventBus extends EventEmitter {

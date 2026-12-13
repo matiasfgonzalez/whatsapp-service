@@ -21,3 +21,38 @@ test('sin origen, un envío automático en curso marca el mensaje como automáti
   r2();
   assert.equal(isAutomatedOutgoing('b', ['x@c.us'], undefined), false);
 });
+
+test('describeQuote: sin cita devuelve vacío', async () => {
+  const { describeQuote } = await import('../src/services/messageStore.js');
+  assert.deepEqual(await describeQuote({ _data: {} }, null), {});
+});
+
+test('describeQuote: texto, adjunto con caption y autor por número', async () => {
+  const { describeQuote } = await import('../src/services/messageStore.js');
+  const text = await describeQuote(
+    {
+      _data: {
+        quotedStanzaID: 'ABC123',
+        quotedMsg: { type: 'chat', body: 'Hola, ¿precio?' },
+        quotedParticipant: '5491112345678@c.us',
+      },
+    },
+    null,
+  );
+  assert.deepEqual(text, {
+    quotedKey: 'ABC123',
+    quotedType: 'chat',
+    quotedBody: 'Hola, ¿precio?',
+    quotedAuthor: '5491112345678',
+    quotedFromMe: null,
+  });
+
+  // La miniatura base64 de una foto nunca se usa como texto
+  const photo = await describeQuote(
+    { _data: { quotedStanzaID: 'X', quotedMsg: { type: 'image', body: '/9j/4AAQ...', caption: 'Mirá esto' } } },
+    null,
+  );
+  assert.equal(photo.quotedBody, 'Foto: Mirá esto');
+  const bare = await describeQuote({ _data: { quotedStanzaID: 'Y', quotedMsg: { type: 'ptt' } } }, null);
+  assert.equal(bare.quotedBody, 'Nota de voz');
+});

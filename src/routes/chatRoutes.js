@@ -2,7 +2,7 @@ import express from 'express';
 import { z } from 'zod';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
-import { markChatRead } from '../services/messageStore.js';
+import { markChatRead, messageKeyId } from '../services/messageStore.js';
 import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
@@ -208,7 +208,9 @@ const sendSchema = z.object({
     .trim()
     .min(1, 'El mensaje no puede estar vacío')
     .max(4096, 'El mensaje no puede superar 4096 caracteres'),
-  quotedMessageId: z.string().optional(),
+  // replyTo: id interno del mensaje a citar (dashboard). quotedMessageId: id de WhatsApp (API)
+  replyTo: z.string().uuid('replyTo inválido').optional(),
+  quotedMessageId: z.string().max(200).optional(),
 });
 
 /**
@@ -221,13 +223,54 @@ router.post('/:chatId/messages', async (req, res) => {
   const parsed = sendSchema.safeParse(req.body || {});
   if (!parsed.success) return sendValidationError(res, parsed.error);
 
+  // Mensaje citado: tiene que ser de esta misma conversación
+  let target = null;
+  if (parsed.data.replyTo) {
+    target = await prisma.message.findFirst({
+      where: { id: parsed.data.replyTo, chatId: chat.id },
+    });
+    if (!target?.waMessageId) {
+      return res
+        .status(404)
+        .json({ error: 'No se puede responder a ese mensaje', code: 'QUOTE_NOT_FOUND' });
+    }
+  }
+
   try {
     const data = await whatsappManager.sendMessage(
       chat.business.businessId,
       chat.waChatId,
       parsed.data.body,
-      { source: requestSource(req), quotedMessageId: parsed.data.quotedMessageId },
+      {
+        source: requestSource(req),
+        quotedMessageId: target?.waMessageId ?? parsed.data.quotedMessageId,
+      },
     );
+    // Asegurar la copia de la cita aunque WhatsApp no la devuelva en el mensaje enviado
+    if (target && data.messageId) {
+      const saved = await prisma.message.findUnique({
+        where: { id: data.messageId },
+        select: { quotedKey: true },
+      });
+      if (saved && !saved.quotedKey) {
+        const updated = await prisma.message.update({
+          where: { id: data.messageId },
+          data: {
+            quotedKey: messageKeyId(target.waMessageId),
+            quotedBody: (target.body || '').slice(0, 120) || `[${target.type}]`,
+            quotedType: target.type,
+            quotedFromMe: target.direction === 'out',
+            quotedAuthor:
+              target.direction === 'out' ? null : target.authorName || target.authorPhone || chat.name,
+          },
+        });
+        bus.publish('message.updated', chat.business.businessId, {
+          message: updated,
+          chatId: chat.id,
+          userId: req.user.id,
+        });
+      }
+    }
     await audit(req, 'message.send', chat.business.businessId, {
       to: chat.phone || chat.waChatId,
     });
