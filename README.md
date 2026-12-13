@@ -130,7 +130,8 @@ cp .env.example .env
 # Editar .env con tus credenciales (ver sección Configuración)
 
 # 4. Crear las tablas en la base de datos
-npx prisma migrate dev
+#    (npm start y npm run dev también aplican las migraciones pendientes al arrancar)
+npm run migrate
 
 # 5. Generar el cliente de Prisma
 npx prisma generate

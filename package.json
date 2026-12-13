@@ -5,11 +5,14 @@
   "main": "src/server.js",
   "type": "module",
   "scripts": {
-    "start": "node src/server.js",
-    "dev": "node --watch src/server.js",
+    "start": "prisma migrate deploy && node src/server.js",
+    "dev": "prisma migrate deploy && node --watch src/server.js",
     "postinstall": "patch-package",
     "test": "node --test test/",
-    "check": "node scripts/check-syntax.js"
+    "check": "node scripts/check-syntax.js",
+    "start:no-migrate": "node src/server.js",
+    "migrate": "prisma migrate deploy",
+    "migrate:new": "prisma migrate dev --create-only"
   },
   "keywords": [
     "whatsapp",
