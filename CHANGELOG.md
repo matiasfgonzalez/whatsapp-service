@@ -21,6 +21,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- Responder citando: `replyTo` en `POST /chats/:id/messages`; los mensajes guardan la cita (`quoted*`). Migración `20261213000000_message_quote`. (`d4ace8f`)
+- `npm start`/`npm run dev` aplican migraciones pendientes al arrancar; `npm run migrate`. (`c0c958d`)
 - Búsqueda de texto en `GET /messages` (`search`, `chatId`); cursor inválido en `GET /chats` → 400. (`6edbea9`)
 - `MEDIA_RETENTION_DAYS`: borrado opcional de adjuntos viejos en disco (por defecto no se borra nada). (`36d109f`)
 - `MAX_ACTIVE_SESSIONS`: límite de líneas (Chromium) abiertas por servidor; 503 `SESSION_LIMIT` al superarlo. Por defecto sin límite. (`6959a9f`)
