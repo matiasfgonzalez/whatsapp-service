@@ -23,6 +23,7 @@ import eventRoutes from './routes/eventRoutes.js';
 import { startAutomationEngine } from './services/automationEngine.js';
 import { startScheduler, stopScheduler } from './services/scheduler.js';
 import { getConfigWarnings } from './lib/config.js';
+import { startMediaRetention, stopMediaRetention } from './services/mediaStore.js';
 
 const app = express();
 
@@ -141,6 +142,7 @@ const server = app.listen(PORT, () => {
 
   startAutomationEngine();
   startScheduler();
+  startMediaRetention();
   // Reabrir sesiones con autenticación guardada (no bloquea el arranque)
   whatsappManager
     .restoreSessions()
@@ -151,6 +153,7 @@ const server = app.listen(PORT, () => {
 const shutdown = async (signal) => {
   console.log(`\n🛑 ${signal} recibido. Cerrando sesiones...`);
   stopScheduler();
+  stopMediaRetention();
   await whatsappManager.destroyAll();
   await prisma.$disconnect();
   server.close(() => {

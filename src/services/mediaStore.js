@@ -120,3 +120,75 @@ export function downloadAndStore(message, waMsg) {
   inflight.set(message.id, task);
   return task;
 }
+
+// ─── Retención ────────────────────────────────────────────
+
+// Días que se conservan los adjuntos en disco. 0 = para siempre (por defecto).
+// Al vencer se borra solo el archivo: el mensaje queda y, si WhatsApp todavía
+// lo tiene, se vuelve a descargar cuando alguien lo abre.
+export const MEDIA_RETENTION_DAYS = Number(process.env.MEDIA_RETENTION_DAYS || 0);
+const SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Borra los archivos de `dir` con más de `days` días sin modificarse.
+ * @returns {Promise<{ deleted: number, freedBytes: number, keptBytes: number }>}
+ */
+export async function sweepOldMedia({ days = MEDIA_RETENTION_DAYS, dir = MEDIA_DIR, now = Date.now() } = {}) {
+  const result = { deleted: 0, freedBytes: 0, keptBytes: 0 };
+  if (!(days > 0)) return result;
+  const cutoff = now - days * 24 * 60 * 60 * 1000;
+
+  const walk = async (current) => {
+    let entries;
+    try {
+      entries = await fs.promises.readdir(current, { withFileTypes: true });
+    } catch {
+      return; // la carpeta todavía no existe
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      try {
+        const stat = await fs.promises.stat(full);
+        if (stat.mtimeMs < cutoff) {
+          await fs.promises.unlink(full);
+          result.deleted++;
+          result.freedBytes += stat.size;
+        } else {
+          result.keptBytes += stat.size;
+        }
+      } catch {
+        /* archivo en uso o ya borrado: se reintenta en la próxima pasada */
+      }
+    }
+  };
+  await walk(dir);
+  return result;
+}
+
+let sweepTimer = null;
+
+export function startMediaRetention() {
+  if (sweepTimer || !(MEDIA_RETENTION_DAYS > 0)) return;
+  const run = () =>
+    sweepOldMedia()
+      .then(({ deleted, freedBytes, keptBytes }) => {
+        const mb = (b) => (b / 1024 / 1024).toFixed(1);
+        console.log(
+          `🧹 Adjuntos: ${deleted} archivo(s) de más de ${MEDIA_RETENTION_DAYS} días borrados (${mb(freedBytes)} MB); en disco: ${mb(keptBytes)} MB`,
+        );
+      })
+      .catch((err) => console.error('❌ Error limpiando adjuntos:', err.message));
+  setTimeout(run, 60_000).unref();
+  sweepTimer = setInterval(run, SWEEP_INTERVAL_MS);
+  sweepTimer.unref();
+}
+
+export function stopMediaRetention() {
+  clearInterval(sweepTimer);
+  sweepTimer = null;
+}
