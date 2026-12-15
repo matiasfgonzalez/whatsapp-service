@@ -1,6 +1,7 @@
 import prisma from '../lib/prisma.js';
 import bus from '../lib/events.js';
 import { MEDIA_LABEL } from './mediaStore.js';
+import { maxStatus, rememberAck, statusesBelow, takeEarlyAck } from './ackSync.js';
 
 // Tipos de mensaje de sistema que no se muestran en el inbox
 const IGNORED_TYPES = new Set([
@@ -499,7 +500,7 @@ export async function saveWaMessage(
       ...content,
       type: msg.type || 'chat',
       hasMedia: !!msg.hasMedia,
-      status: incoming ? 'received' : ackToStatus(msg.ack),
+      status: incoming ? 'received' : outgoingStatus(businessId, waMessageId, msg.ack, !existing),
       source: incoming ? null : source || 'phone',
       ...authorInfo,
       ...(await describeQuote(msg, chat.id)),
@@ -522,16 +523,37 @@ export async function saveWaMessage(
 }
 
 /**
+ * Estado inicial de un saliente. Al crearlo se suma el ack que haya llegado antes
+ * que el mensaje (los adjuntos se suben después de crearse en WhatsApp Web).
+ */
+function outgoingStatus(businessId, waMessageId, ack, isNew) {
+  const status = ackToStatus(ack);
+  return isNew ? maxStatus(status, takeEarlyAck(businessId, waMessageId)) : status;
+}
+
+/**
  * Actualiza el estado de entrega (ACK) de un mensaje saliente.
  */
 export async function updateAck(businessId, msg, ack) {
-  const business = await resolveBusiness(businessId);
   const waMessageId = serializeId(msg?.id);
-  if (!business || !waMessageId) return;
+  if (!waMessageId) return;
+  const updated = await setOutgoingStatus(businessId, waMessageId, ackToStatus(ack));
+  // Todavía no está guardado: se aplica cuando se cree la fila
+  if (!updated && msg?.fromMe !== false) rememberAck(businessId, waMessageId, ackToStatus(ack));
+}
 
-  const status = ackToStatus(ack);
+/**
+ * Avanza el estado de entrega de un saliente (nunca lo retrocede: los acks pueden
+ * llegar desordenados). Devuelve true si cambió algo.
+ */
+export async function setOutgoingStatus(businessId, waMessageId, status) {
+  const lower = statusesBelow(status);
+  if (!lower.length) return false;
+  const business = await resolveBusiness(businessId);
+  if (!business) return false;
+
   const result = await prisma.message.updateMany({
-    where: { businessId: business.id, waMessageId },
+    where: { businessId: business.id, waMessageId, status: { in: lower } },
     data: { status },
   });
 
@@ -542,6 +564,7 @@ export async function updateAck(businessId, msg, ack) {
       userId: business.userId,
     });
   }
+  return result.count > 0;
 }
 
 /**

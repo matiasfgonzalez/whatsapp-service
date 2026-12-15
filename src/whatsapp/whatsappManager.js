@@ -5,10 +5,13 @@ import qrcode from 'qrcode';
 import prisma from '../lib/prisma.js';
 import bus from '../lib/events.js';
 import { BACKFILL_DAYS, backfillMedia, findMissingMedia } from '../services/mediaBackfill.js';
+import { findUnsettledOutgoing, reconcileAcks } from '../services/ackSync.js';
 import { normalizePhone, isWaChatId, hasTemplateVars, renderTemplate } from '../lib/phone.js';
 import {
   saveWaMessage,
   updateAck,
+  ackToStatus,
+  setOutgoingStatus,
   recordFailedOutgoing,
   resolveBusiness,
   mergeLidChats,
@@ -59,6 +62,7 @@ class WhatsAppManager {
     this.manualStops = new Set(); // businessIds cerrados a propósito (no reconectar)
     this.lidToPhone = new Map(); // "businessId|xxx@lid" → "549...@c.us"
     this.backfilling = new Set(); // businessIds recuperando adjuntos
+    this.ackChecks = new Map(); // "businessId|chatId" → última conciliación de acks
   }
 
   /**
@@ -229,6 +233,7 @@ class WhatsAppManager {
         .finally(() => {
           this._autoSyncIfEmpty(businessId);
           this._backfillMedia(businessId, client);
+          void this._reconcileAcks(businessId, client);
         });
     });
 
@@ -265,6 +270,8 @@ class WhatsAppManager {
           if (!res?.created) return;
           if (res.message.direction === 'in') {
             console.log(`📩 Mensaje recibido en ${businessId} de ${res.chat.name || res.chat.waChatId}`);
+            // Si el contacto escribió, seguro vio lo anterior: corregir acks perdidos
+            void this._reconcileAcks(businessId, client, res.chat.id);
           }
           // Fotos, stickers y audios se bajan al llegar: WhatsApp los borra de sus servidores con el tiempo
           if (res.message.hasMedia && EAGER_TYPES.has(res.message.type)) {
@@ -735,10 +742,34 @@ class WhatsAppManager {
   }
 
   /**
-   * Devuelve el registro con el adjunto descargado (lo baja de WhatsApp si hace falta).
-   * @param {string} businessId
-   * @param {object} message registro de la tabla messages
+   * Vuelve a leer el estado de entrega de los salientes recientes no leídos (de un
+   * chat o de toda la línea) por si se perdió un evento `message_ack`. Lee del
+   * almacenamiento local de WhatsApp Web: no genera tráfico hacia WhatsApp.
    */
+  async _reconcileAcks(businessId, client, chatId) {
+    const key = `${businessId}|${chatId || '*'}`;
+    const last = this.ackChecks.get(key) || 0;
+    if (Date.now() - last < 15_000) return;
+    this.ackChecks.set(key, Date.now());
+    try {
+      const business = await resolveBusiness(businessId);
+      if (!business) return;
+      const items = await findUnsettledOutgoing(business.id, { chatId });
+      if (!items.length) return;
+      const r = await reconcileAcks(items, {
+        fetchStatus: async (id) => {
+          const waMsg = await client.getMessageById(id);
+          return typeof waMsg?.ack === 'number' ? ackToStatus(waMsg.ack) : null;
+        },
+        apply: (item, status) => setOutgoingStatus(businessId, item.waMessageId, status),
+        isActive: () => this.clients.get(businessId) === client && this.isConnected(businessId),
+      });
+      if (r.updated) console.log(`✔️  ${businessId}: ${r.updated} estado(s) de entrega corregido(s)`);
+    } catch (err) {
+      console.warn(`⚠️  Conciliación de acks de ${businessId}: ${err.message}`);
+    }
+  }
+
   /** Recupera en segundo plano los adjuntos recientes que quedaron sin bajar. */
   async _backfillMedia(businessId, client) {
     if (!BACKFILL_DAYS || this.backfilling.has(businessId)) return;
@@ -764,6 +795,11 @@ class WhatsAppManager {
     }
   }
 
+  /**
+   * Devuelve el registro con el adjunto descargado (lo baja de WhatsApp si hace falta).
+   * @param {string} businessId
+   * @param {object} message registro de la tabla messages
+   */
   async ensureMedia(businessId, message) {
     if (hasCachedFile(message)) return message;
     const client = this._requireClient(businessId);
