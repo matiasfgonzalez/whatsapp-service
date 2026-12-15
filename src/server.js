@@ -76,7 +76,9 @@ app.use(
 // Rate limiting por usuario autenticado (se aplica después de la autenticación)
 const userLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: isProduction ? 1000 : 10000,
+  // El panel abierto refresca listas con cada mensaje y precarga chats: 1000 se agotaba
+  // en un rato con una línea activa.
+  max: isProduction ? 3000 : 10000,
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => `user:${req.user?.id ?? req.dbUser?.id}`,

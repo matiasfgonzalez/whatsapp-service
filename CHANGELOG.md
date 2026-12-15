@@ -10,6 +10,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
   - Identidad en memoria durante `AUTH_CACHE_SECONDS` (30; 0 la apaga). La firma y el vencimiento se comprueban siempre. Crear, regenerar o desactivar una API Key tiene efecto inmediato, aun con peticiones en curso. Las rutas de usuario y de API Keys leen siempre de la base.
   - El “último uso” de la API Key se escribe como mucho una vez por minuto, y el perfil de Clerk se sincroniza en segundo plano.
 - `GET /messages` recorría el historial completo del usuario para devolver una página. Ahora pide los últimos de cada línea por índice y los une: 162 → 45 ms con 109.600 mensajes, y ya no crece con el historial.
+- Límite por usuario en producción: 1.000 → 3.000 peticiones cada 15 minutos. El panel abierto, con una línea activa, agotaba el anterior.
 
 ### Seguridad
 - Dependencias: `npm audit fix` sin cambios mayores (Clerk, express, ws, etc.); se quita `uuid`. 3 críticas → 0. (`3569321`)
