@@ -4,6 +4,13 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 
 ## [Sin publicar] — 2026-12-13
 
+### Rendimiento
+- Menos viajes a la base por petición. Medido con la base en São Paulo (39 ms por consulta), antes con 120 chats y después con 2.120 (109.600 mensajes), o sea con más datos: `/chats` 240 → 49 ms, `/chats/:id` 234 → 42 ms, sus mensajes 236 → 44 ms, `/stats` 214 → 84 ms, `/whatsapp/sessions` 118 → 1 ms.
+  - Relaciones con JOIN en una sola consulta (`relationJoins` de Prisma) en vez de una por relación.
+  - Identidad en memoria durante `AUTH_CACHE_SECONDS` (30; 0 la apaga). La firma y el vencimiento se comprueban siempre. Crear, regenerar o desactivar una API Key tiene efecto inmediato, aun con peticiones en curso. Las rutas de usuario y de API Keys leen siempre de la base.
+  - El “último uso” de la API Key se escribe como mucho una vez por minuto, y el perfil de Clerk se sincroniza en segundo plano.
+- `GET /messages` recorría el historial completo del usuario para devolver una página. Ahora pide los últimos de cada línea por índice y los une: 162 → 45 ms con 109.600 mensajes, y ya no crece con el historial.
+
 ### Seguridad
 - Dependencias: `npm audit fix` sin cambios mayores (Clerk, express, ws, etc.); se quita `uuid`. 3 críticas → 0. (`3569321`)
 - Adjuntos: solo una lista cerrada de MIME (JPEG/PNG/WebP/GIF, audio y video comunes) se sirve inline; el resto se entrega como `application/octet-stream` con `attachment`, `nosniff` y `CSP: sandbox`. Cierra XSS almacenado vía SVG recibido por WhatsApp. (`57958d9`)
@@ -13,6 +20,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- Paginación de `GET /messages` y `GET /chats`: si dos elementos compartían fecha justo en el corte de página, uno se perdía. `nextCursor` ahora incluye el id (`<fecha ISO>_<id>`, opaco para el cliente); una fecha ISO sola sigue valiendo.
 - Estado de entrega de adjuntos enviados: quedaban en “pendiente” para siempre. WhatsApp Web devuelve el mensaje antes de subir el archivo, y los acks llegaban antes de que existiera la fila, así que se perdían. Ahora un ack temprano se guarda 2 minutos y se aplica al crear el mensaje. El estado nunca retrocede si los acks llegan desordenados. Además se relee el ack real de los salientes recientes no leídos (48 h, hasta 50) al conectar la línea y cuando el contacto escribe. Se lee del almacenamiento local de WhatsApp Web, sin tráfico extra hacia WhatsApp. Detectado con una línea real: el texto quedó “leído” y la imagen enviada un minuto después siguió “pendiente”, aunque el contacto respondió. (`699e77c`)
 - Adjuntos: desde el 2026-09-23 no se guardaba ninguno (fotos, notas de voz, stickers, entrantes y salientes) y al abrirlos se veía “no disponible”. `whatsapp-web.js` 1.34.7 bajaba los archivos con una función interna de WhatsApp Web que cambió. Se actualiza a 1.34.8, que usa la descarga propia de WhatsApp Web. El parche local por el renombre `_serialized` → `$1` se elimina: la 1.34.8 ya lo resuelve.
 - Primer ingreso de un usuario nuevo: el panel dispara varias peticiones en paralelo y todas intentaban crear el usuario; las que perdían fallaban por `clerk_id` duplicado (P2002). Ahora usan el usuario que creó la primera. Detectado navegando el panel con el usuario de prueba.
