@@ -13,6 +13,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- Adjuntos: desde el 2026-09-23 no se guardaba ninguno (fotos, notas de voz, stickers, entrantes y salientes) y al abrirlos se veía “no disponible”. `whatsapp-web.js` 1.34.7 bajaba los archivos con una función interna de WhatsApp Web que cambió. Se actualiza a 1.34.8, que usa la descarga propia de WhatsApp Web. El parche local por el renombre `_serialized` → `$1` se elimina: la 1.34.8 ya lo resuelve.
 - Primer ingreso de un usuario nuevo: el panel dispara varias peticiones en paralelo y todas intentaban crear el usuario; las que perdían fallaban por `clerk_id` duplicado (P2002). Ahora usan el usuario que creó la primera. Detectado navegando el panel con el usuario de prueba.
 - `express-rate-limit`: import con nombre (el export por defecto está deprecado y avisaba en cada arranque).
 - Programados interrumpidos por un reinicio: si el mensaje ya figura como enviado (saliente `schedule` al mismo destino desde que se reclamó, mismo texto si no tiene variables) se marcan `sent` en vez de reenviarse; si no, vuelven a la cola.
@@ -25,6 +26,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- Recuperación de adjuntos al conectar una línea: fotos, stickers y audios de los últimos `MEDIA_BACKFILL_DAYS` días (14 por defecto; 0 lo apaga) que quedaron sin archivo se bajan de a uno, con 1,5 s de pausa y hasta 200 por conexión. Lo que WhatsApp ya no tiene se saltea; se corta si la línea se desconecta.
 - `BACKGROUND_JOBS=false`: arranca sin programados, limpieza de adjuntos ni entregas de webhooks, para probar contra una base con datos sin enviar nada.
 - Registro de peticiones lentas (`SLOW_REQUEST_MS`, 3000 por defecto; 0 lo apaga) y de peticiones cortadas por el cliente, con el tiempo de cada etapa de autenticación (token, base, Clerk). Sin querystring ni datos del usuario.
 - Derivación automática a una persona: cuando alguien responde a mano (panel, teléfono o API) el bot se pausa en esa conversación `humanTakeoverMinutes` (por número, 60 por defecto, 0 = nunca). No acorta pausas más largas ni reacciona a historial importado. Migración `20261213171430_human_takeover`.

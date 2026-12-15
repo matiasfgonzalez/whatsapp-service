@@ -4,6 +4,7 @@ import pkg from 'whatsapp-web.js';
 import qrcode from 'qrcode';
 import prisma from '../lib/prisma.js';
 import bus from '../lib/events.js';
+import { BACKFILL_DAYS, backfillMedia, findMissingMedia } from '../services/mediaBackfill.js';
 import { normalizePhone, isWaChatId, hasTemplateVars, renderTemplate } from '../lib/phone.js';
 import {
   saveWaMessage,
@@ -57,6 +58,7 @@ class WhatsAppManager {
     this.reconnectAttempts = new Map(); // businessId → n
     this.manualStops = new Set(); // businessIds cerrados a propósito (no reconectar)
     this.lidToPhone = new Map(); // "businessId|xxx@lid" → "549...@c.us"
+    this.backfilling = new Set(); // businessIds recuperando adjuntos
   }
 
   /**
@@ -224,7 +226,10 @@ class WhatsAppManager {
       // Unir chats duplicados (@lid + número) y, si no hay chats, importar los recientes
       this.mergeDuplicateChats(businessId)
         .catch((err) => console.warn(`⚠️  No se pudieron unir chats de ${businessId}: ${err.message}`))
-        .finally(() => this._autoSyncIfEmpty(businessId));
+        .finally(() => {
+          this._autoSyncIfEmpty(businessId);
+          this._backfillMedia(businessId, client);
+        });
     });
 
     client.on('auth_failure', (msg) => {
@@ -734,6 +739,31 @@ class WhatsAppManager {
    * @param {string} businessId
    * @param {object} message registro de la tabla messages
    */
+  /** Recupera en segundo plano los adjuntos recientes que quedaron sin bajar. */
+  async _backfillMedia(businessId, client) {
+    if (!BACKFILL_DAYS || this.backfilling.has(businessId)) return;
+    this.backfilling.add(businessId);
+    try {
+      const business = await prisma.business.findUnique({ where: { businessId }, select: { id: true } });
+      if (!business) return;
+      const items = await findMissingMedia(business.id);
+      if (!items.length) return;
+      console.log(`🖼️  ${businessId}: recuperando ${items.length} adjunto(s) sin descargar…`);
+      const r = await backfillMedia(items, {
+        fetchWaMessage: (id) => client.getMessageById(id).catch(() => null),
+        download: downloadAndStore,
+        isActive: () => this.clients.get(businessId) === client && this.isConnected(businessId),
+      });
+      console.log(
+        `🖼️  ${businessId}: ${r.ok} recuperado(s), ${r.gone} ya no están en WhatsApp, ${r.failed} con error`,
+      );
+    } catch (err) {
+      console.warn(`⚠️  Recuperación de adjuntos de ${businessId}: ${err.message}`);
+    } finally {
+      this.backfilling.delete(businessId);
+    }
+  }
+
   async ensureMedia(businessId, message) {
     if (hasCachedFile(message)) return message;
     const client = this._requireClient(businessId);
