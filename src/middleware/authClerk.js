@@ -1,4 +1,5 @@
 import { clerkClient, verifyToken } from '@clerk/express';
+import { markTiming } from './slowRequests.js';
 import prisma from '../lib/prisma.js';
 
 // ── In-memory cache para evitar llamar a Clerk getUser() en cada request ──
@@ -60,6 +61,7 @@ const authClerk = async (req, res, next) => {
       secretKey: process.env.CLERK_SECRET_KEY,
     });
 
+    markTiming(req, 'token');
     if (!clerkId) {
       return res.status(401).json({ error: 'Token inválido' });
     }
@@ -70,6 +72,7 @@ const authClerk = async (req, res, next) => {
       include: { apiKey: true },
     });
 
+    markTiming(req, 'db');
     // Obtener datos de Clerk: desde cache o API remota
     let clerkData = getCachedClerkUser(clerkId);
 
@@ -87,21 +90,29 @@ const authClerk = async (req, res, next) => {
         imageUrl: clerkUser.imageUrl || null,
       };
       setCachedClerkUser(clerkId, clerkData);
+      markTiming(req, 'clerk');
     }
 
     req.clerkUser = clerkData;
 
     if (!dbUser) {
-      // Auto-crear usuario en nuestra DB la primera vez
-      dbUser = await prisma.user.create({
-        data: {
-          clerkId: clerkData.clerkId,
-          name: clerkData.name,
-          email: clerkData.email,
-          imageUrl: clerkData.imageUrl,
-        },
-        include: { apiKey: true },
-      });
+      // Auto-crear usuario en nuestra DB la primera vez. El primer ingreso dispara
+      // varias peticiones en paralelo: si otra lo creó antes, se usa ese.
+      dbUser = await prisma.user
+        .create({
+          data: {
+            clerkId: clerkData.clerkId,
+            name: clerkData.name,
+            email: clerkData.email,
+            imageUrl: clerkData.imageUrl,
+          },
+          include: { apiKey: true },
+        })
+        .catch(async (err) => {
+          if (err?.code !== 'P2002') throw err;
+          return prisma.user.findUnique({ where: { clerkId }, include: { apiKey: true } });
+        });
+      if (!dbUser) throw new Error('No se pudo crear ni leer el usuario');
     } else {
       // Actualizar datos si cambiaron en Clerk
       if (
@@ -125,6 +136,7 @@ const authClerk = async (req, res, next) => {
       return res.status(403).json({ error: 'Usuario desactivado' });
     }
 
+    markTiming(req, 'sync');
     req.dbUser = dbUser;
     next();
   } catch (err) {
