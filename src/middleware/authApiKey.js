@@ -1,11 +1,26 @@
 import prisma from '../lib/prisma.js';
 import { hashApiKey } from '../lib/apiKeyHash.js';
+import { apiKeyCache } from '../lib/authCache.js';
+import { markTiming } from './slowRequests.js';
+
+// El último uso se muestra en Ajustes: con un minuto de precisión alcanza
+const LAST_USED_EVERY_MS = 60_000;
+const lastUsedAt = new Map(); // apiKey.id → timestamp de la última escritura
+
+function touchLastUsed(id, now = Date.now()) {
+  if (now - (lastUsedAt.get(id) ?? 0) < LAST_USED_EVERY_MS) return;
+  lastUsedAt.set(id, now);
+  // updateMany: si la clave se borró mientras tanto no es un error
+  prisma.apiKey
+    .updateMany({ where: { id }, data: { lastUsed: new Date(now) } })
+    .catch((err) => console.error('Error actualizando lastUsed:', err.message));
+}
 
 /**
  * Middleware que valida la API Key enviada en el header `x-api-key`.
- * Compara el hash SHA-256 de la key recibida contra el hash almacenado en DB.
+ * Compara el hash SHA-256 de la key recibida contra el hash almacenado en DB
+ * (con caché breve, ver lib/authCache.js).
  * Si la key es válida y activa, adjunta el usuario al request (req.user).
- * Actualiza la fecha de último uso de la API Key.
  */
 const authApiKey = async (req, res, next) => {
   const apiKey = req.headers['x-api-key'];
@@ -17,23 +32,20 @@ const authApiKey = async (req, res, next) => {
   }
 
   try {
-    // Hashear la key recibida y buscar por hash
-    const incomingHash = hashApiKey(apiKey);
+    const keyHash = hashApiKey(apiKey);
 
-    const keyRecord = await prisma.apiKey.findUnique({
-      where: { keyHash: incomingHash },
-      include: {
-        user: {
-          select: {
-            id: true,
-            clerkId: true,
-            name: true,
-            email: true,
-            active: true,
-          },
+    const keyRecord = await apiKeyCache.load(keyHash, () =>
+      prisma.apiKey.findUnique({
+        where: { keyHash },
+        select: {
+          id: true,
+          active: true,
+          expiresAt: true,
+          user: { select: { id: true, clerkId: true, name: true, email: true, active: true } },
         },
-      },
-    });
+      }),
+    );
+    markTiming(req, 'db');
 
     if (!keyRecord) {
       return res.status(401).json({ error: 'API Key inválida' });
@@ -43,7 +55,6 @@ const authApiKey = async (req, res, next) => {
       return res.status(403).json({ error: 'API Key desactivada' });
     }
 
-    // Verificar expiración si tiene fecha de expiración
     if (keyRecord.expiresAt && new Date() > keyRecord.expiresAt) {
       return res.status(403).json({ error: 'API Key expirada' });
     }
@@ -52,16 +63,10 @@ const authApiKey = async (req, res, next) => {
       return res.status(403).json({ error: 'Usuario desactivado' });
     }
 
-    // Actualizar último uso (fire-and-forget)
-    prisma.apiKey
-      .update({
-        where: { keyHash: incomingHash },
-        data: { lastUsed: new Date() },
-      })
-      .catch((err) => console.error('Error actualizando lastUsed:', err));
+    touchLastUsed(keyRecord.id);
 
-    // Adjuntar usuario al request
-    req.user = keyRecord.user;
+    // Copia: el registro se comparte entre peticiones
+    req.user = { ...keyRecord.user };
     req.apiKeyId = keyRecord.id;
     next();
   } catch (err) {

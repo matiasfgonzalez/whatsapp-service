@@ -13,15 +13,8 @@ const DAYS = 14;
 router.get('/', async (req, res) => {
   const { businessId } = req.query;
 
-  const businesses = await prisma.business.findMany({
-    where: {
-      userId: req.user.id,
-      active: true,
-      ...(typeof businessId === 'string' && businessId && { businessId }),
-    },
-    select: { id: true, businessId: true },
-  });
-  const ids = businesses.map((b) => b.id);
+  const only = typeof businessId === 'string' && businessId ? businessId : null;
+  const business = { userId: req.user.id, active: true, ...(only && { businessId: only }) };
 
   const tz = process.env.DEFAULT_TIMEZONE || 'America/Argentina/Buenos_Aires';
   // Fecha local YYYY-MM-DD en la zona horaria del negocio
@@ -33,22 +26,24 @@ router.get('/', async (req, res) => {
   }
   // Margen de un día extra para cubrir diferencias de zona horaria
   const since = new Date(Date.now() - (DAYS + 1) * 86_400_000);
-  const byBusiness = { businessId: { in: ids } };
 
-  const [unreadChats, activeRules, pendingScheduled, daily] = await Promise.all([
-    prisma.chat.count({ where: { ...byBusiness, unreadCount: { gt: 0 }, archived: false } }),
-    prisma.autoReplyRule.count({ where: { ...byBusiness, active: true } }),
-    prisma.scheduledMessage.count({ where: { ...byBusiness, status: 'pending' } }),
-    ids.length
-      ? prisma.$queryRaw`
-          SELECT to_char(("timestamp" AT TIME ZONE 'UTC') AT TIME ZONE ${tz}, 'YYYY-MM-DD') AS day,
-                 direction,
-                 COUNT(*)::int AS count,
-                 (COUNT(*) FILTER (WHERE source = 'automation'))::int AS automated
-          FROM messages
-          WHERE business_id = ANY(${ids}) AND "timestamp" >= ${since}
-          GROUP BY 1, 2`
-      : [],
+  // Todas filtran por dueño en la misma consulta: salen juntas, sin esperar la lista de números
+  const [businesses, unreadChats, activeRules, pendingScheduled, daily] = await Promise.all([
+    prisma.business.findMany({ where: business, select: { businessId: true } }),
+    prisma.chat.count({ where: { business, unreadCount: { gt: 0 }, archived: false } }),
+    prisma.autoReplyRule.count({ where: { business, active: true } }),
+    prisma.scheduledMessage.count({ where: { business, status: 'pending' } }),
+    prisma.$queryRaw`
+      SELECT to_char((m."timestamp" AT TIME ZONE 'UTC') AT TIME ZONE ${tz}, 'YYYY-MM-DD') AS day,
+             m.direction,
+             COUNT(*)::int AS count,
+             (COUNT(*) FILTER (WHERE m.source = 'automation'))::int AS automated
+      FROM messages m
+      JOIN businesses b ON b.id = m.business_id
+      WHERE b.user_id = ${req.user.id} AND b.active
+        AND (${only}::text IS NULL OR b.business_id = ${only})
+        AND m."timestamp" >= ${since}
+      GROUP BY 1, 2`,
   ]);
 
   for (const row of daily) {

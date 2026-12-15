@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'crypto';
 import prisma from '../lib/prisma.js';
 import { logAudit, getRequestIp } from '../lib/auditLog.js';
+import { invalidateIdentity } from '../lib/authCache.js';
 import {
   hashApiKey,
   getKeyHint,
@@ -55,6 +56,7 @@ router.post('/', async (req, res) => {
       update: { ...keyData, active: true, lastUsed: null, createdAt: new Date() },
       create: { ...keyData, userId: user.id },
     });
+    invalidateIdentity(user.id);
 
     // Audit log
     await logAudit({
@@ -150,6 +152,7 @@ router.delete('/', async (req, res) => {
       where: { userId: user.id },
       data: { active: false },
     });
+    invalidateIdentity(user.id); // la clave deja de valer ya mismo
 
     await logAudit({
       userId: user.id,
@@ -193,6 +196,7 @@ router.post('/regenerate', async (req, res) => {
         userId: user.id,
       },
     });
+    invalidateIdentity(user.id); // la clave anterior deja de valer ya mismo
 
     await logAudit({
       userId: user.id,

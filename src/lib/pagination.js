@@ -1,0 +1,46 @@
+/**
+ * Paginación "del más nuevo al más viejo" con cursor (fecha, id).
+ *
+ * La fecha sola no alcanza: WhatsApp informa los mensajes con precisión de un segundo
+ * y, si dos comparten fecha justo en el corte, el segundo se perdería al paginar.
+ * El cursor es opaco para el cliente: `<fecha ISO>_<id>`. También se acepta una fecha
+ * ISO sola ("anteriores a esta fecha").
+ */
+export const encodeCursor = (date, id) => `${date.toISOString()}_${id}`;
+
+/** @returns {{ date: Date, id: string|null } | null} null si no es un cursor válido */
+export function parseCursor(value) {
+  if (typeof value !== 'string' || !value) return null;
+  const cut = value.indexOf('_');
+  const date = new Date(cut < 0 ? value : value.slice(0, cut));
+  if (Number.isNaN(date.getTime())) return null;
+  return { date, id: cut < 0 ? null : value.slice(cut + 1) };
+}
+
+/** Condición de Prisma para seguir después del cursor, ordenando por `field` e id descendentes. */
+export function afterCursor(cursor, field) {
+  if (!cursor) return {};
+  if (!cursor.id) return { [field]: { lt: cursor.date } };
+  return {
+    // Redundante con el OR, pero es lo que permite entrar directo por el índice
+    [field]: { lte: cursor.date },
+    AND: [{ OR: [{ [field]: { lt: cursor.date } }, { id: { lt: cursor.id } }] }],
+  };
+}
+
+/**
+ * Une varias listas de mensajes (cada una del más nuevo al más viejo) y devuelve los
+ * `limit` más nuevos en total.
+ * @template {{ timestamp: Date, id: string }} T
+ * @param {T[][]} lists
+ * @param {number} limit
+ * @returns {T[]}
+ */
+export function mergeNewest(lists, limit) {
+  if (lists.length === 1) return lists[0].slice(0, limit);
+  const byId = (a, b) => (a.id < b.id ? 1 : -1);
+  return lists
+    .flat()
+    .sort((a, b) => b.timestamp - a.timestamp || byId(a, b))
+    .slice(0, limit);
+}

@@ -7,6 +7,7 @@ import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
 import { avatarVersion } from '../services/avatarStore.js';
+import { afterCursor, encodeCursor, parseCursor } from '../lib/pagination.js';
 import { receiveFile, uploadedFile } from '../lib/upload.js';
 import {
   sendManagerError,
@@ -69,7 +70,7 @@ async function loadOwnedChat(req, res, { detail = false } = {}) {
 /**
  * GET /chats — Conversaciones del usuario, más recientes primero.
  * Query: businessId?, search?, filter=all|unread|archived, tag? (id de etiqueta),
- *        limit (1-100), cursor (ISO de lastMessageAt)
+ *        limit (1-100), cursor (`nextCursor` de la página anterior)
  */
 router.get('/', async (req, res) => {
   const { businessId, search, filter = 'all', cursor, tag } = req.query;
@@ -86,11 +87,11 @@ router.get('/', async (req, res) => {
     ...(typeof tag === 'string' && tag && { tags: { some: { tagId: tag } } }),
   };
   if (typeof cursor === 'string' && cursor) {
-    const cursorDate = new Date(cursor);
-    if (isNaN(cursorDate)) {
+    const parsed = parseCursor(cursor);
+    if (!parsed) {
       return res.status(400).json({ error: 'Cursor inválido', code: 'VALIDATION' });
     }
-    where.lastMessageAt = { lt: cursorDate };
+    Object.assign(where, afterCursor(parsed, 'lastMessageAt'));
   }
 
   if (typeof search === 'string' && search.trim()) {
@@ -104,7 +105,7 @@ router.get('/', async (req, res) => {
 
   const chats = await prisma.chat.findMany({
     where,
-    orderBy: [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }],
+    orderBy: [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
     take: limit,
     select: chatSelect,
   });
@@ -115,7 +116,8 @@ router.get('/', async (req, res) => {
   const last = chats.at(-1);
   res.json({
     chats: chats.map(serializeChat),
-    nextCursor: chats.length === limit && last?.lastMessageAt ? last.lastMessageAt : null,
+    nextCursor:
+      chats.length === limit && last?.lastMessageAt ? encodeCursor(last.lastMessageAt, last.id) : null,
   });
 });
 
@@ -141,9 +143,6 @@ router.get('/:chatId', async (req, res) => {
  * Devuelve en orden cronológico ascendente.
  */
 router.get('/:chatId/messages', async (req, res) => {
-  const chat = await loadOwnedChat(req, res);
-  if (!chat) return;
-
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
   const before = typeof req.query.before === 'string' ? new Date(req.query.before) : null;
   const beforeId = typeof req.query.beforeId === 'string' ? req.query.beforeId : null;
@@ -160,11 +159,16 @@ router.get('/:chatId/messages', async (req, res) => {
         }
       : { timestamp: { lt: before } };
 
-  const rows = await prisma.message.findMany({
-    where: { chatId: chat.id, ...cursor },
-    orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
-    take: limit,
-  });
+  // En paralelo: los mensajes se descartan si el chat no es del usuario
+  const [chat, rows] = await Promise.all([
+    loadOwnedChat(req, res),
+    prisma.message.findMany({
+      where: { chatId: req.params.chatId, ...cursor },
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      take: limit,
+    }),
+  ]);
+  if (!chat) return;
 
   res.json({
     messages: rows.reverse(),

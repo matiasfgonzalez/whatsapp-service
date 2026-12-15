@@ -1,4 +1,26 @@
 import prisma from './prisma.js';
+import { TtlCache } from './ttlCache.js';
+
+// Líneas activas de cada usuario: casi todas las pantallas las necesitan para filtrar.
+// Se invalida al crear, reactivar, renombrar o borrar una línea.
+const userLinesCache = new TtlCache({ ttlMs: 30_000 });
+
+export const invalidateUserLines = (userId) => userLinesCache.delete(userId);
+
+/**
+ * Líneas activas del usuario, con caché breve.
+ * @returns {Promise<ReadonlyArray<{ id: string, businessId: string, name: string|null }>>}
+ */
+export function getUserLines(userId) {
+  return userLinesCache.load(userId, async () =>
+    Object.freeze(
+      await prisma.business.findMany({
+        where: { userId, active: true },
+        select: { id: true, businessId: true, name: true },
+      }),
+    ),
+  );
+}
 
 /**
  * Verifica que un businessId pertenezca al usuario autenticado.
@@ -55,19 +77,23 @@ export async function claimBusiness(businessId, userId, name = null) {
 
     // Si estaba inactivo, lo reactivamos
     if (!existing.active) {
-      return prisma.business.update({
+      const reactivated = await prisma.business.update({
         where: { businessId },
         data: { active: true, name: name || existing.name },
       });
+      invalidateUserLines(userId);
+      return reactivated;
     }
     return existing;
   }
 
   // 3. Si no existe, intentamos crearlo
   try {
-    return await prisma.business.create({
+    const created = await prisma.business.create({
       data: { businessId, userId, name },
     });
+    invalidateUserLines(userId);
+    return created;
   } catch (err) {
     // Si NO es un unique constraint violation, propagar el error
     if (err.code !== 'P2002') {
@@ -92,12 +118,7 @@ export async function claimBusiness(businessId, userId, name = null) {
  * @returns {string[]} Array de businessIds
  */
 export async function getUserBusinessIds(userId) {
-  const businesses = await prisma.business.findMany({
-    where: { userId, active: true },
-    select: { businessId: true },
-  });
-
-  return businesses.map((b) => b.businessId);
+  return (await getUserLines(userId)).map((b) => b.businessId);
 }
 
 /**
@@ -134,8 +155,10 @@ export async function deactivateBusiness(businessId, userId) {
     throw new Error('BUSINESS_TAKEN');
   }
 
-  return prisma.business.update({
+  const updated = await prisma.business.update({
     where: { businessId },
     data: { active: false },
   });
+  invalidateUserLines(userId);
+  return updated;
 }

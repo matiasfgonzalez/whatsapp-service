@@ -7,6 +7,7 @@ import {
   getUserBusinessIds,
   getUserBusinesses,
   deactivateBusiness,
+  invalidateUserLines,
 } from '../lib/businessOwnership.js';
 import { invalidateBusinessCache } from '../services/messageStore.js';
 import {
@@ -404,6 +405,7 @@ router.patch('/businesses/:businessId', ownsParam, async (req, res) => {
     data: parsed.data,
   });
   invalidateBusinessCache(req.params.businessId);
+  invalidateUserLines(req.user.id);
   await audit(req, 'business.update', req.params.businessId, parsed.data);
   res.json({
     businessId: updated.businessId,

@@ -1,156 +1,137 @@
 import { clerkClient, verifyToken } from '@clerk/express';
 import { markTiming } from './slowRequests.js';
 import prisma from '../lib/prisma.js';
+import { TtlCache } from '../lib/ttlCache.js';
+import { clerkIdentityCache } from '../lib/authCache.js';
 
-// ── In-memory cache para evitar llamar a Clerk getUser() en cada request ──
-// Key: clerkId, Value: { data, timestamp }
-const clerkUserCache = new Map();
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
+// Perfil en Clerk (nombre, email, foto): se vuelve a leer cada 5 minutos
+const PROFILE_TTL_MS = 5 * 60 * 1000;
+const clerkProfileCache = new TtlCache({ ttlMs: PROFILE_TTL_MS, max: 1000 });
 
-function getCachedClerkUser(clerkId) {
-  const entry = clerkUserCache.get(clerkId);
-  if (!entry) return null;
-  if (Date.now() - entry.timestamp > CACHE_TTL_MS) {
-    clerkUserCache.delete(clerkId);
-    return null;
-  }
-  return entry.data;
-}
+const loadClerkProfile = (clerkId) =>
+  clerkProfileCache.load(clerkId, async () => {
+    const clerkUser = await clerkClient.users.getUser(clerkId);
+    return {
+      name: `${clerkUser.firstName || ''} ${clerkUser.lastName || ''}`.trim() || 'Sin nombre',
+      email: clerkUser.emailAddresses?.[0]?.emailAddress || '',
+      imageUrl: clerkUser.imageUrl || null,
+    };
+  });
 
-function setCachedClerkUser(clerkId, data) {
-  clerkUserCache.set(clerkId, { data, timestamp: Date.now() });
-  // Evitar memory leak: limitar tamaño del cache
-  if (clerkUserCache.size > 1000) {
-    const oldest = clerkUserCache.keys().next().value;
-    clerkUserCache.delete(oldest);
-  }
+const findUser = (clerkId) =>
+  prisma.user.findUnique({ where: { clerkId }, include: { apiKey: true } });
+
+/** Primer ingreso: crea el usuario con los datos de Clerk. */
+async function createUser(clerkId, req) {
+  const profile = await loadClerkProfile(clerkId);
+  markTiming(req, 'clerk');
+  const user = await prisma.user
+    .create({ data: { clerkId, ...profile }, include: { apiKey: true } })
+    .catch((err) => {
+      // El primer ingreso dispara varias peticiones en paralelo: si otra lo creó antes, se usa ese
+      if (err?.code !== 'P2002') throw err;
+      return findUser(clerkId);
+    });
+  if (!user) throw new Error('No se pudo crear ni leer el usuario');
+  return user;
 }
 
 /**
- * Middleware que verifica el JWT de Clerk enviado como Bearer token.
- * Extrae datos del usuario de Clerk y sincroniza/crea el usuario en nuestra DB.
- *
- * Después de pasar este middleware:
- *   - req.clerkUser  → datos del usuario en Clerk (id, email, name, imageUrl)
- *   - req.dbUser     → registro del usuario en nuestra DB (con apiKey incluida)
- *
- * El frontend debe enviar el header:
- *   Authorization: Bearer <clerk_session_token>
- *
- * Optimización: usa cache in-memory (TTL 5 min) para evitar llamar a
- * clerkClient.users.getUser() en cada request (+100-300ms).
+ * Copia a la base los cambios de perfil hechos en Clerk. Va en segundo plano: la
+ * petición no espera a la API de Clerk por un nombre o una foto.
  */
-const authClerk = async (req, res, next) => {
-  const authHeader = req.headers.authorization;
+async function syncProfile(user) {
+  if (clerkProfileCache.get(user.clerkId)) return; // revisado hace poco
+  const profile = await loadClerkProfile(user.clerkId);
+  const changed = Object.keys(profile).some((k) => user[k] !== profile[k]);
+  if (changed) await prisma.user.update({ where: { id: user.id }, data: profile });
+}
 
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({
+async function loadUser(clerkId, req) {
+  const user = await findUser(clerkId);
+  markTiming(req, 'db');
+  if (!user) return createUser(clerkId, req);
+  syncProfile(user).catch((err) => console.warn('⚠️  Perfil de Clerk sin sincronizar:', err.message));
+  return user;
+}
+
+/** Verifica el Bearer token. Devuelve el clerkId, o responde 401 y devuelve null. */
+async function verifyBearer(req, res) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader?.startsWith('Bearer ')) {
+    res.status(401).json({
       error:
         'Token de autenticación requerido. Envía el header "Authorization: Bearer <token>"',
     });
+    return null;
   }
 
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    return res.status(401).json({ error: 'Token de autenticación vacío' });
+    res.status(401).json({ error: 'Token de autenticación vacío' });
+    return null;
   }
 
+  // Validación local de firma y vencimiento (en cada petición, nunca desde la caché)
+  const { sub: clerkId } = await verifyToken(token, { secretKey: process.env.CLERK_SECRET_KEY });
+  markTiming(req, 'token');
+  if (!clerkId) {
+    res.status(401).json({ error: 'Token inválido' });
+    return null;
+  }
+  return clerkId;
+}
+
+function sendAuthError(res, err) {
+  // Errores de verificación del token (vencido, firma inválida, mal formado) → 401
+  if (
+    err?.reason ||
+    err?.name === 'TokenVerificationError' ||
+    /expired|jwt|token/i.test(err?.message || '')
+  ) {
+    return res.status(401).json({ error: 'Token expirado o inválido' });
+  }
+  console.error('❌ Error en autenticación Clerk:', err);
+  res.status(500).json({ error: 'Error interno de autenticación' });
+}
+
+/**
+ * Autentica con Clerk y deja en `req.dbUser` el registro completo (con apiKey),
+ * siempre leído de la base. Para las rutas de usuario y API Keys.
+ *
+ * El frontend debe enviar el header:
+ *   Authorization: Bearer <clerk_session_token>
+ */
+const authClerk = async (req, res, next) => {
   try {
-    // Verificar el token JWT de Clerk (validación local, rápida)
-    const { sub: clerkId } = await verifyToken(token, {
-      secretKey: process.env.CLERK_SECRET_KEY,
-    });
-
-    markTiming(req, 'token');
-    if (!clerkId) {
-      return res.status(401).json({ error: 'Token inválido' });
-    }
-
-    // Intentar obtener el usuario de DB directamente (skip Clerk API si ya existe)
-    let dbUser = await prisma.user.findUnique({
-      where: { clerkId },
-      include: { apiKey: true },
-    });
-
-    markTiming(req, 'db');
-    // Obtener datos de Clerk: desde cache o API remota
-    let clerkData = getCachedClerkUser(clerkId);
-
-    if (!clerkData) {
-      // Solo llamar a Clerk API si:
-      // 1. No hay cache, Y
-      // 2. El usuario no existe en DB (primera vez) o necesitamos sincronizar
-      const clerkUser = await clerkClient.users.getUser(clerkId);
-      clerkData = {
-        clerkId: clerkUser.id,
-        email: clerkUser.emailAddresses?.[0]?.emailAddress || '',
-        name:
-          `${clerkUser.firstName || ''} ${clerkUser.lastName || ''}`.trim() ||
-          'Sin nombre',
-        imageUrl: clerkUser.imageUrl || null,
-      };
-      setCachedClerkUser(clerkId, clerkData);
-      markTiming(req, 'clerk');
-    }
-
-    req.clerkUser = clerkData;
-
-    if (!dbUser) {
-      // Auto-crear usuario en nuestra DB la primera vez. El primer ingreso dispara
-      // varias peticiones en paralelo: si otra lo creó antes, se usa ese.
-      dbUser = await prisma.user
-        .create({
-          data: {
-            clerkId: clerkData.clerkId,
-            name: clerkData.name,
-            email: clerkData.email,
-            imageUrl: clerkData.imageUrl,
-          },
-          include: { apiKey: true },
-        })
-        .catch(async (err) => {
-          if (err?.code !== 'P2002') throw err;
-          return prisma.user.findUnique({ where: { clerkId }, include: { apiKey: true } });
-        });
-      if (!dbUser) throw new Error('No se pudo crear ni leer el usuario');
-    } else {
-      // Actualizar datos si cambiaron en Clerk
-      if (
-        dbUser.name !== clerkData.name ||
-        dbUser.email !== clerkData.email ||
-        dbUser.imageUrl !== clerkData.imageUrl
-      ) {
-        dbUser = await prisma.user.update({
-          where: { clerkId: clerkData.clerkId },
-          data: {
-            name: clerkData.name,
-            email: clerkData.email,
-            imageUrl: clerkData.imageUrl,
-          },
-          include: { apiKey: true },
-        });
-      }
-    }
-
-    if (!dbUser.active) {
-      return res.status(403).json({ error: 'Usuario desactivado' });
-    }
-
-    markTiming(req, 'sync');
-    req.dbUser = dbUser;
+    const clerkId = await verifyBearer(req, res);
+    if (!clerkId) return;
+    const user = await loadUser(clerkId, req);
+    if (!user.active) return res.status(403).json({ error: 'Usuario desactivado' });
+    req.dbUser = user;
     next();
   } catch (err) {
-    // Errores de verificación del token (vencido, firma inválida, mal formado) → 401
-    if (
-      err?.reason ||
-      err?.name === 'TokenVerificationError' ||
-      /expired|jwt|token/i.test(err?.message || '')
-    ) {
-      return res.status(401).json({ error: 'Token expirado o inválido' });
-    }
-    console.error('❌ Error en autenticación Clerk:', err);
+    sendAuthError(res, err);
+  }
+};
 
-    res.status(500).json({ error: 'Error interno de autenticación' });
+/**
+ * Autentica con Clerk y deja en `req.user` solo la identidad, con caché breve
+ * (lib/authCache.js). Para el resto de las rutas del panel.
+ */
+export const authClerkIdentity = async (req, res, next) => {
+  try {
+    const clerkId = await verifyBearer(req, res);
+    if (!clerkId) return;
+    const user = await clerkIdentityCache.load(clerkId, async () => {
+      const { id, name, email, active } = await loadUser(clerkId, req);
+      return { id, clerkId, name, email, active };
+    });
+    if (!user.active) return res.status(403).json({ error: 'Usuario desactivado' });
+    req.user = { ...user };
+    next();
+  } catch (err) {
+    sendAuthError(res, err);
   }
 };
 
