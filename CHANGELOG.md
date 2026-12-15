@@ -13,6 +13,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- Primer ingreso de un usuario nuevo: el panel dispara varias peticiones en paralelo y todas intentaban crear el usuario; las que perdían fallaban por `clerk_id` duplicado (P2002). Ahora usan el usuario que creó la primera. Detectado navegando el panel con el usuario de prueba.
+- `express-rate-limit`: import con nombre (el export por defecto está deprecado y avisaba en cada arranque).
 - Programados interrumpidos por un reinicio: si el mensaje ya figura como enviado (saliente `schedule` al mismo destino desde que se reclamó, mismo texto si no tiene variables) se marcan `sent` en vez de reenviarse; si no, vuelven a la cola.
 - Migraciones al arrancar: `scripts/migrate.js` usa conexión directa (`DIRECT_URL` o la URL de Neon sin `-pooler`). Por pgbouncer el advisory lock de Prisma quedaba tomado y el siguiente arranque fallaba; si encuentra uno colgado reintenta sin lock.
 - Respuestas automáticas: cola por conversación; ya no se envían respuestas dobles si el contacto manda varios mensajes seguidos. (`57958d9`)
@@ -23,6 +25,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- `BACKGROUND_JOBS=false`: arranca sin programados, limpieza de adjuntos ni entregas de webhooks, para probar contra una base con datos sin enviar nada.
+- Registro de peticiones lentas (`SLOW_REQUEST_MS`, 3000 por defecto; 0 lo apaga) y de peticiones cortadas por el cliente, con el tiempo de cada etapa de autenticación (token, base, Clerk). Sin querystring ni datos del usuario.
 - Derivación automática a una persona: cuando alguien responde a mano (panel, teléfono o API) el bot se pausa en esa conversación `humanTakeoverMinutes` (por número, 60 por defecto, 0 = nunca). No acorta pausas más largas ni reacciona a historial importado. Migración `20261213171430_human_takeover`.
 - Menús y acciones en automatizaciones: `afterRuleId` (opciones de un menú: responden solo si el contacto acaba de recibirlo, 30 min, sin cooldown, hasta 3 niveles, sin ciclos), `addTagId` (poner etiqueta) y `pauseMinutes` (pausar el bot en la conversación). Pausa manual con `PATCH /chats/:id { botPausedUntil }`. El simulador elige igual que el motor. Migración `20261213170631_rule_menus_actions`.
 - `POST /whatsapp/send-media`: enviar un archivo a un número (no hace falta conversación previa), para la API y el panel.

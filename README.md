@@ -720,7 +720,8 @@ Las entregas se guardan 30 días.
 - **Validación de destino:** antes de enviar se consulta `getNumberId()`; si el número no
   tiene WhatsApp se responde `422 NOT_ON_WHATSAPP` (también resuelve el "9" de Argentina).
 - **Reconexión:** al reiniciar el servidor se reabren las sesiones con credenciales guardadas
-  (`RESTORE_SESSIONS`). Ante caídas de red se reintenta con backoff; un logout desde el
+  (`RESTORE_SESSIONS`). Con `BACKGROUND_JOBS=false` no corren programados, limpieza de
+  adjuntos ni entregas de webhooks (útil para pruebas contra una base con datos). Ante caídas de red se reintenta con backoff; un logout desde el
   teléfono no se reintenta.
 - **Programados:** se procesan cada 20 s; si la sesión está desconectada se reintentan
   hasta 3 veces cada 5 min.

@@ -3,7 +3,7 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import whatsappRoutes from './routes/whatsappRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import apiKeyRoutes from './routes/apiKeyRoutes.js';
@@ -23,6 +23,7 @@ import eventRoutes from './routes/eventRoutes.js';
 import tagRoutes from './routes/tagRoutes.js';
 import webhookRoutes from './routes/webhookRoutes.js';
 import { startAutomationEngine } from './services/automationEngine.js';
+import { slowRequests } from './middleware/slowRequests.js';
 import { startScheduler, stopScheduler } from './services/scheduler.js';
 import { getConfigWarnings } from './lib/config.js';
 import { startMediaRetention, stopMediaRetention } from './services/mediaStore.js';
@@ -39,6 +40,7 @@ app.set(
 );
 
 // ─── Seguridad ───────────────────────────────────────────
+app.use(slowRequests);
 app.use(helmet());
 
 // CORS — restringir orígenes en producción
@@ -146,9 +148,15 @@ const server = app.listen(PORT, () => {
   console.log(`📋 Health check: http://localhost:${PORT}/health`);
 
   startAutomationEngine();
-  startScheduler();
-  startMediaRetention();
-  startWebhooks();
+  // BACKGROUND_JOBS=false: sin programados, limpieza de adjuntos ni entregas de
+  // webhooks (para probar contra una base con datos reales sin enviar nada)
+  if (process.env.BACKGROUND_JOBS === 'false') {
+    console.log('⏸️  Tareas en segundo plano desactivadas (BACKGROUND_JOBS=false)');
+  } else {
+    startScheduler();
+    startMediaRetention();
+    startWebhooks();
+  }
   // Reabrir sesiones con autenticación guardada (no bloquea el arranque)
   whatsappManager
     .restoreSessions()
