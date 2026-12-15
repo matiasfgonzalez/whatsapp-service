@@ -197,6 +197,8 @@ export async function sweepOldMedia({ days = MEDIA_RETENTION_DAYS, dir = MEDIA_D
     for (const entry of entries) {
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) {
+        // Fotos de perfil (avatarStore): se renuevan solas, no se borran por antigüedad
+        if (current === dir && entry.name === 'avatars') continue;
         await walk(full);
         continue;
       }

@@ -6,6 +6,15 @@ import prisma from '../lib/prisma.js';
 import bus from '../lib/events.js';
 import { BACKFILL_DAYS, backfillMedia, findMissingMedia } from '../services/mediaBackfill.js';
 import { findUnsettledOutgoing, reconcileAcks } from '../services/ackSync.js';
+import {
+  AVATAR_REFRESH_HOURS,
+  AvatarQueue,
+  avatarVersion,
+  downloadAvatar,
+  isAvatarStale,
+  removeAvatarFile,
+  saveAvatarFile,
+} from '../services/avatarStore.js';
 import { normalizePhone, isWaChatId, hasTemplateVars, renderTemplate } from '../lib/phone.js';
 import {
   saveWaMessage,
@@ -63,6 +72,7 @@ class WhatsAppManager {
     this.lidToPhone = new Map(); // "businessId|xxx@lid" → "549...@c.us"
     this.backfilling = new Set(); // businessIds recuperando adjuntos
     this.ackChecks = new Map(); // "businessId|chatId" → última conciliación de acks
+    this.avatarQueues = new Map(); // businessId → { client, queue } fotos de perfil
   }
 
   /**
@@ -768,6 +778,79 @@ class WhatsAppManager {
     } catch (err) {
       console.warn(`⚠️  Conciliación de acks de ${businessId}: ${err.message}`);
     }
+  }
+
+  /**
+   * Encola la consulta de foto de perfil de los chats que no la tienen o la tienen
+   * vencida. Solo con la línea conectada; de a una y con tope por hora (avatarStore).
+   * @param {Array<{ id: string, waChatId: string, avatarFile?: string|null, avatarCheckedAt?: Date|null, business: { businessId: string } }>} chats
+   */
+  queueAvatars(chats) {
+    for (const chat of chats) {
+      const businessId = chat.business?.businessId;
+      if (!businessId || !chat.waChatId || !isAvatarStale(chat)) continue;
+      const client = this.clients.get(businessId);
+      if (!client || !this.isConnected(businessId)) continue;
+      let entry = this.avatarQueues.get(businessId);
+      if (entry?.client !== client) {
+        entry = {
+          client,
+          queue: new AvatarQueue({
+            refresh: (item) => this._refreshAvatar(businessId, client, item),
+            isActive: () => this.clients.get(businessId) === client && this.isConnected(businessId),
+          }),
+        };
+        this.avatarQueues.set(businessId, entry);
+      }
+      entry.queue.enqueue({ id: chat.id, waChatId: chat.waChatId, avatarFile: chat.avatarFile ?? null });
+    }
+  }
+
+  async _refreshAvatar(businessId, client, chat) {
+    let url;
+    try {
+      url = await Promise.race([
+        client.getProfilePicUrl(chat.waChatId),
+        sleep(10_000).then(() => {
+          throw new Error('tiempo de espera agotado');
+        }),
+      ]);
+    } catch (err) {
+      // Error de la consulta: reintentar en una hora, no en cada listado
+      await this._markAvatarRetry(chat.id);
+      throw err;
+    }
+    if (this.clients.get(businessId) !== client) return;
+
+    let avatarFile = null;
+    if (url) {
+      try {
+        avatarFile = await saveAvatarFile(chat.id, await downloadAvatar(url), chat.avatarFile);
+      } catch (err) {
+        await this._markAvatarRetry(chat.id);
+        console.warn(`⚠️  Foto de perfil de ${chat.id}: ${err.message}`);
+        return;
+      }
+    } else if (chat.avatarFile) {
+      await removeAvatarFile(chat.avatarFile); // la sacó o la hizo privada
+    }
+
+    const updated = await prisma.chat.update({
+      where: { id: chat.id },
+      data: { avatarFile, avatarCheckedAt: new Date() },
+      select: { avatarFile: true, avatarCheckedAt: true, business: { select: { userId: true } } },
+    });
+    bus.publish('chat.avatar', businessId, {
+      chatId: chat.id,
+      avatarVersion: avatarVersion(updated),
+      userId: updated.business.userId,
+    });
+  }
+
+  /** Marca la consulta como hecha hace (renovación − 1 h): se reintenta en una hora. */
+  _markAvatarRetry(chatId) {
+    const at = new Date(Date.now() - Math.max(AVATAR_REFRESH_HOURS - 1, 0) * 60 * 60 * 1000);
+    return prisma.chat.update({ where: { id: chatId }, data: { avatarCheckedAt: at } }).catch(() => {});
   }
 
   /** Recupera en segundo plano los adjuntos recientes que quedaron sin bajar. */

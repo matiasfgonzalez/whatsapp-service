@@ -6,6 +6,7 @@ import { markChatRead, messageKeyId } from '../services/messageStore.js';
 import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
+import { avatarVersion } from '../services/avatarStore.js';
 import { receiveFile, uploadedFile } from '../lib/upload.js';
 import {
   sendManagerError,
@@ -27,6 +28,8 @@ const chatSelect = {
   lastMessage: true,
   archived: true,
   botPausedUntil: true,
+  avatarFile: true,
+  avatarCheckedAt: true,
   business: { select: { businessId: true, name: true } },
   tags: {
     select: { tag: { select: { id: true, name: true, color: true } } },
@@ -34,10 +37,14 @@ const chatSelect = {
   },
 };
 
-/** Aplana la relación chat ↔ etiqueta: `tags: [{ id, name, color }]` */
-const serializeChat = ({ tags, ...chat }) => ({
+/**
+ * Aplana la relación chat ↔ etiqueta (`tags: [{ id, name, color }]`) y expone la
+ * foto de perfil como `avatarVersion` (sin la ruta interna del archivo).
+ */
+const serializeChat = ({ tags, avatarFile, avatarCheckedAt, ...chat }) => ({
   ...chat,
   tags: (tags || []).map((t) => t.tag),
+  avatarVersion: avatarVersion({ avatarFile, avatarCheckedAt }),
 });
 
 /**
@@ -102,6 +109,9 @@ router.get('/', async (req, res) => {
     select: chatSelect,
   });
 
+  // Fotos de perfil que faltan o vencieron: se piden en segundo plano y llegan por SSE
+  whatsappManager.queueAvatars(chats);
+
   const last = chats.at(-1);
   res.json({
     chats: chats.map(serializeChat),
@@ -116,6 +126,7 @@ router.get('/:chatId', async (req, res) => {
   const chat = await loadOwnedChat(req, res, { detail: true });
   if (!chat) return;
   const { _count, ...rest } = chat;
+  whatsappManager.queueAvatars([chat]);
   res.json({
     ...serializeChat(rest),
     notesCount: _count.notes,
@@ -219,6 +230,34 @@ router.get('/:chatId/messages/:messageId/media', async (req, res) => {
       // Los adjuntos no cambian nunca: el navegador puede guardarlos en caché
       'Cache-Control': 'private, max-age=31536000, immutable',
     },
+  });
+});
+
+/**
+ * GET /chats/:chatId/avatar — Foto de perfil guardada. 404 si no tiene o todavía no
+ * se consultó (se pide sola al listar las conversaciones).
+ */
+router.get('/:chatId/avatar', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  if (!chat.avatarFile) {
+    return res.status(404).json({ error: 'Sin foto de perfil', code: 'NO_AVATAR' });
+  }
+  const ext = path.extname(chat.avatarFile).slice(1);
+  const type = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[ext];
+  if (!type) return res.status(404).json({ error: 'Sin foto de perfil', code: 'NO_AVATAR' });
+  res.sendFile(absoluteMediaPath(chat.avatarFile), {
+    headers: {
+      'Content-Type': type,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      // La URL lleva la versión (?v=): si la foto cambia, cambia la URL
+      'Cache-Control': 'private, max-age=31536000, immutable',
+    },
+  }, (err) => {
+    if (err && !res.headersSent) {
+      res.status(404).json({ error: 'Sin foto de perfil', code: 'NO_AVATAR' });
+    }
   });
 });
 

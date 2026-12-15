@@ -79,6 +79,9 @@ model Chat {
   // Última regla que respondió (contexto de menús) y pausa del bot en esta conversación
   lastAutoRuleId  String?   @map("last_auto_rule_id")
   botPausedUntil  DateTime? @map("bot_paused_until")
+  // Foto de perfil guardada en MEDIA_DIR/avatars (null = sin foto o privada) y cuándo se consultó
+  avatarFile      String?   @map("avatar_file")
+  avatarCheckedAt DateTime? @map("avatar_checked_at")
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
