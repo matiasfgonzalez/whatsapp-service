@@ -30,6 +30,10 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- Importar historial trataba los mensajes viejos como recién llegados: inflaba los no leídos, podía mostrar como último un mensaje anterior, desarchivaba y avisaba a los webhooks. Ahora los no leídos son los de WhatsApp y nada de eso ocurre (`src/services/historyImport.js`).
+- Al conectar una línea se traen los mensajes que entraron con el servicio apagado, y lo leído en el teléfono deja de figurar como pendiente (también en vivo). Si lo último fue una respuesta automática, sigue pendiente.
+- Importar 100 mensajes: de unos 30 s a menos de 1 s de guardado (por lote, no uno por uno).
+- Las respuestas de asistentes de IA (`rich_response`) se guardaban sin texto. El encabezado de un grupo de fotos (`album`) ya no se guarda como mensaje vacío.
 - El QR no aparecía en parte de los perfiles. WhatsApp reparte a los visitantes entre dos páginas de vinculación y lo fija con una cookie; en la nueva (`/login/`) faltan módulos que usa whatsapp-web.js 1.34.8 ([#201988](https://github.com/wwebjs/whatsapp-web.js/issues/201988)), y reintentar no servía. Ahora se borra esa cookie hasta quedar en la página compatible (`src/whatsapp/webLogin.js`). Se puede quitar cuando la librería publique su arreglo.
 - El QR que se muestra es el que pinta WhatsApp (formato nuevo, `https://wa.me/settings/linked_devices#2@…`); hay teléfonos que rechazan el que arma la librería ([#202000](https://github.com/wwebjs/whatsapp-web.js/issues/202000)).
 - Tras un cierre brusco, Chromium reabría la pestaña anterior y quedaban dos WhatsApp bloqueándose entre sí. Se descartan las pestañas guardadas antes de abrir.

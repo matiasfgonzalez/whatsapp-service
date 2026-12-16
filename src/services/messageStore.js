@@ -14,7 +14,12 @@ const IGNORED_TYPES = new Set([
   'call_log',
   'ciphertext',
   'broadcast_notification',
+  // Encabezado de un grupo de fotos: cada foto llega además como su propio mensaje
+  'album',
 ]);
+
+/** ¿Es un mensaje de una conversación, y no un aviso del sistema o un estado? */
+export const isStorable = (msg) => !IGNORED_TYPES.has(msg.type) && !msg.isStatus;
 
 // ACK de whatsapp-web.js → estado legible
 const ACK_STATUS = {
@@ -78,7 +83,7 @@ const formatDuration = (secs) =>
 /**
  * Texto corto para la lista de chats: "Foto: caption", "Nota de voz 0:12", etc.
  */
-const previewOf = (body, type, { duration, filename } = {}) => {
+export const previewOf = (body, type, { duration, filename } = {}) => {
   const label = MEDIA_LABEL[type];
   let text = body?.trim() || '';
   if (type === 'vcard' || type === 'multi_vcard') {
@@ -92,7 +97,7 @@ const previewOf = (body, type, { duration, filename } = {}) => {
         : '';
     text = text ? `${label}: ${text}` : `${label}${detail}`;
   }
-  text ||= `[${type}]`;
+  text ||= 'Mensaje no compatible';
   return text.length > 120 ? `${text.slice(0, 117)}...` : text;
 };
 
@@ -103,7 +108,7 @@ const previewOf = (body, type, { duration, filename } = {}) => {
  * @param {object} msg Message de whatsapp-web.js
  * @param {string|null} chatId id interno del chat (para buscar el citado)
  */
-export async function describeQuote(msg, chatId) {
+export async function describeQuote(msg, chatId, findQuoted = async () => undefined) {
   const data = msg?._data || {};
   const quoted = data.quotedMsg;
   const quotedKey = typeof data.quotedStanzaID === 'string' ? data.quotedStanzaID : null;
@@ -121,14 +126,15 @@ export async function describeQuote(msg, chatId) {
   };
 
   const stored =
-    chatId && quotedKey
+    (quotedKey && (await findQuoted(quotedKey))) ||
+    (chatId && quotedKey
       ? await prisma.message
           .findFirst({
             where: { chatId, waMessageId: { endsWith: `_${quotedKey}` } },
             select: { direction: true, authorName: true, authorPhone: true },
           })
           .catch(() => null)
-      : null;
+      : null);
   if (stored) {
     quote.quotedFromMe = stored.direction === 'out';
     quote.quotedAuthor = stored.direction === 'out' ? null : stored.authorName || stored.authorPhone;
@@ -144,10 +150,20 @@ export async function describeQuote(msg, chatId) {
  * En ubicaciones, `body` trae la miniatura JPEG en base64: se reemplaza por
  * nombre y dirección del lugar.
  */
-function extractContent(msg) {
+/** Respuestas con formato de un asistente de IA: el texto no viene en el cuerpo sino por partes. */
+export function richResponseText(data) {
+  const texts = (parts, pick) => (parts ?? []).map(pick).filter((t) => typeof t === 'string' && t.trim());
+  const fragments = texts(data.richResponse?.fragments, (f) => f?.text);
+  const sections = fragments.length
+    ? fragments
+    : texts(data.unifiedResponse?.sections, (x) => x?.view_model?.primitive?.text);
+  return sections.join('\n\n').trim();
+}
+
+export function extractContent(msg) {
   const data = msg._data || {};
   const fields = {
-    body: msg.body || '',
+    body: msg.body || richResponseText(data),
     mediaMime: data.mimetype || null,
     mediaName: data.filename || null,
     mediaSize: Number.isFinite(data.size) ? data.size : null,
@@ -171,7 +187,7 @@ function extractContent(msg) {
  * Obtiene nombre / teléfono / grupo de un chat de WhatsApp.
  * Todas las llamadas a WhatsApp Web son best-effort (pueden fallar).
  */
-async function describeChat(msg, waChatId) {
+export async function describeChat(msg, waChatId) {
   const info = {
     name: null,
     phone: waChatId.endsWith('@c.us') ? waChatId.split('@')[0] : null,
@@ -214,7 +230,7 @@ async function describeChat(msg, waChatId) {
  * Crea o actualiza un chat y le aplica el último mensaje.
  */
 // Envíos que no hizo una persona: no deben marcar la conversación como atendida
-const AUTOMATED_SOURCES = new Set(['automation', 'schedule']);
+export const AUTOMATED_SOURCES = new Set(['automation', 'schedule']);
 
 // Envíos automáticos en curso por chat. `message_create` puede llegar antes que la
 // respuesta de sendMessage() (que trae el origen), así que se anotan antes de enviar.
@@ -333,7 +349,7 @@ async function upsertMessage(where, create, update) {
  * Quién escribió un mensaje entrante de un grupo: id (traducido de @lid al número
  * si se puede), número y nombre. En chats individuales devuelve todo en null.
  */
-async function describeAuthor(msg, waChatId, resolveChatId) {
+export async function describeAuthor(msg, waChatId, resolveChatId) {
   const none = { author: null, authorName: null, authorPhone: null };
   if (msg.fromMe || !waChatId.endsWith('@g.us')) return none;
 
@@ -398,7 +414,7 @@ async function persistWaMessage(businessId, msg, { source, resolveChatId }) {
     );
     return null;
   }
-  if (IGNORED_TYPES.has(msg.type)) return null;
+  if (!isStorable(msg)) return null;
 
   const incoming = !msg.fromMe;
   const rawChatId = serializeId(incoming ? msg.from : msg.to);
@@ -413,7 +429,6 @@ async function persistWaMessage(businessId, msg, { source, resolveChatId }) {
     return null;
   }
   if (
-    msg.isStatus ||
     waChatId === 'status@broadcast' ||
     waChatId.endsWith('@newsletter')
   ) {
@@ -538,7 +553,7 @@ async function persistWaMessage(businessId, msg, { source, resolveChatId }) {
  * Estado inicial de un saliente. Al crearlo se suma el ack que haya llegado antes
  * que el mensaje (los adjuntos se suben después de crearse en WhatsApp Web).
  */
-function outgoingStatus(businessId, waMessageId, ack, isNew) {
+export function outgoingStatus(businessId, waMessageId, ack, isNew) {
   const status = ackToStatus(ack);
   return isNew ? maxStatus(status, takeEarlyAck(businessId, waMessageId)) : status;
 }

@@ -25,6 +25,7 @@ import {
   resolveBusiness,
   mergeLidChats,
   markAutomatedSend,
+  serializeId,
 } from '../services/messageStore.js';
 import {
   EAGER_TYPES,
@@ -34,6 +35,7 @@ import {
   sendModeFor,
 } from '../services/mediaStore.js';
 import { LineAuth, paintedQr } from './webLogin.js';
+import { importHistory, markReadFromPhone, normalizeUnread } from '../services/historyImport.js';
 
 const { Client, MessageMedia } = pkg;
 
@@ -59,6 +61,9 @@ const MAX_ACTIVE_SESSIONS = Number(process.env.MAX_ACTIVE_SESSIONS || 0);
 const MAX_RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY_MS = 15_000;
 
+/** Ni canales ni estados. */
+const isConversation = (id) => !id.endsWith('@newsletter') && id !== 'status@broadcast';
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -76,6 +81,7 @@ class WhatsAppManager {
     this.manualStops = new Set(); // businessIds cerrados a propósito (no reconectar)
     this.lidToPhone = new Map(); // "businessId|xxx@lid" → "549...@c.us"
     this.backfilling = new Set(); // businessIds recuperando adjuntos
+    this.syncing = new Set(); // businessIds poniéndose al día al conectar
     this.ackChecks = new Map(); // "businessId|chatId" → última conciliación de acks
     this.avatarQueues = new Map(); // businessId → { client, queue } fotos de perfil
   }
@@ -257,8 +263,7 @@ class WhatsAppManager {
       this.mergeDuplicateChats(businessId)
         .catch((err) => console.warn(`⚠️  No se pudieron unir chats de ${businessId}: ${err.message}`))
         .finally(() => {
-          this._autoSyncIfEmpty(businessId);
-          this._backfillMedia(businessId, client);
+          void this._syncOnReady(businessId, client);
           void this._reconcileAcks(businessId, client);
         });
     });
@@ -324,6 +329,15 @@ class WhatsAppManager {
         );
     });
 
+    // Leído en el teléfono. La pausa deja guardar antes la respuesta del bot, que también lo marca
+    client.on('unread_count', (chat) => {
+      if (chat?.unreadCount !== 0) return;
+      setTimeout(async () => {
+        const id = await this.canonicalChatId(businessId, serializeId(chat.id));
+        if (id) await markReadFromPhone(businessId, id).catch(() => {});
+      }, 3000).unref?.();
+    });
+
     client.on('message_ack', (msg, ack) => {
       updateAck(businessId, msg, ack).catch(() => {});
     });
@@ -334,21 +348,55 @@ class WhatsAppManager {
   }
 
   /**
-   * Primera conexión de un número: si todavía no hay chats guardados, importa los
-   * recientes en segundo plano para no arrancar con la bandeja vacía.
+   * Al conectar: la primera vez importa los chats recientes; después, sólo los que tuvieron
+   * actividad mientras el servicio estaba apagado. Al final busca los adjuntos que falten.
    */
-  async _autoSyncIfEmpty(businessId) {
+  async _syncOnReady(businessId, client) {
+    if (this.syncing.has(businessId)) return;
+    this.syncing.add(businessId);
+    const active = () => this.clients.get(businessId) === client && this.isConnected(businessId);
     try {
       const business = await resolveBusiness(businessId);
       if (!business) return;
-      const chats = await prisma.chat.count({ where: { businessId: business.id } });
-      if (chats > 0) return;
+      // Antes de la pausa: lo que entre en vivo mientras tanto no cuenta como último conocido
+      const known = new Map(
+        (
+          await prisma.chat.findMany({
+            where: { businessId: business.id },
+            select: { waChatId: true, lastMessageAt: true, unreadCount: true },
+          })
+        ).map((c) => [c.waChatId, c]),
+      );
       // Dar tiempo a que WhatsApp Web termine de cargar los chats
       await sleep(8000);
-      if (!this.isConnected(businessId)) return;
-      await this.syncRecentChats(businessId);
+      if (!active()) return;
+      if (!known.size) await this.syncRecentChats(businessId);
+      else await this._catchUp(businessId, client, known);
+      if (active()) await this._backfillMedia(businessId, client);
     } catch (err) {
-      console.warn(`⚠️  Importación inicial de ${businessId} falló: ${err.message}`);
+      console.warn(`⚠️  Sincronización al conectar ${businessId}: ${err.message}`);
+    } finally {
+      this.syncing.delete(businessId);
+    }
+  }
+
+  /** Trae lo que pasó con el servicio apagado: mensajes nuevos y chats leídos en el teléfono. */
+  async _catchUp(businessId, client, known) {
+    const lastSeen = Math.max(...[...known.values()].map((c) => c.lastMessageAt?.getTime() ?? 0));
+    const behind = [];
+    for (const chat of await this._recentChatIds(client, 100)) {
+      if (!isConversation(chat.id)) continue;
+      const stored = known.get(await this.canonicalChatId(businessId, chat.id));
+      // 2 s de margen: WhatsApp guarda la hora sin milisegundos
+      if (chat.lastAt > (stored?.lastMessageAt?.getTime() ?? lastSeen) + 2000) behind.push(chat);
+      else if (stored?.unreadCount) {
+        await markReadFromPhone(businessId, stored.waChatId, normalizeUnread(chat.unreadCount));
+      }
+    }
+    if (!behind.length) return;
+    const r = await this._importChats(businessId, client, behind, 50);
+    if (r.imported) {
+      console.log(`📥 ${businessId}: ${r.imported} mensaje(s) de cuando estaba apagado, en ${behind.length} chat(s)`);
     }
   }
 
@@ -688,19 +736,23 @@ class WhatsAppManager {
   async syncChatHistory(businessId, waChatId, limit = 50) {
     const client = this._requireClient(businessId);
     let messages;
+    let unread;
     try {
       const chat = await client.getChatById(waChatId);
+      unread = chat.unreadCount;
       messages = await chat.fetchMessages({ limit });
     } catch (err) {
       const e = new Error(`WhatsApp no devolvió el historial de este chat (${err.message}).`);
       e.code = 'SYNC_FAILED';
       throw e;
     }
-    let imported = 0;
-    for (const msg of messages) {
-      const res = await saveWaMessage(businessId, msg, this._saveOpts(businessId)).catch(() => null);
-      if (res?.created) imported++;
-    }
+    const { imported } = await importHistory(
+      businessId,
+      await this.canonicalChatId(businessId, waChatId),
+      messages,
+      { ...this._saveOpts(businessId), unread },
+    );
+    void this._backfillMedia(businessId, client);
     return { imported, fetched: messages.length };
   }
 
@@ -725,6 +777,7 @@ class WhatsAppManager {
           id: c.id?._serialized ?? c.id?.$1 ?? null,
           isGroup: !!c.groupMetadata || c.id?.server === 'g.us',
           unreadCount: c.unreadCount || 0,
+          lastAt: (c.t || 0) * 1000,
         }))
         .filter((c) => c.id);
     }, max);
@@ -737,7 +790,7 @@ class WhatsAppManager {
     try {
       targets = (await this._recentChatIds(client, maxChats * 2))
         .filter((c) => !c.isGroup || c.unreadCount > 0)
-        .filter((c) => !c.id.endsWith('@newsletter') && c.id !== 'status@broadcast')
+        .filter((c) => isConversation(c.id))
         .slice(0, maxChats);
     } catch (err) {
       const e = new Error(`No se pudo leer la lista de chats de WhatsApp (${err.message}).`);
@@ -745,26 +798,37 @@ class WhatsAppManager {
       throw e;
     }
 
-    let imported = 0;
-    let failed = 0;
-    for (const { id } of targets) {
-      try {
-        const chat = await client.getChatById(id);
-        const messages = await chat.fetchMessages({ limit: messagesPerChat });
-        for (const msg of messages) {
-          const res = await saveWaMessage(businessId, msg, this._saveOpts(businessId)).catch(() => null);
-          if (res?.created) imported++;
-        }
-      } catch (err) {
-        failed++;
-        console.warn(`⚠️  No se pudo importar el chat ${id} (${businessId}): ${err.message}`);
-      }
-    }
+    const { imported, failed } = await this._importChats(businessId, client, targets, messagesPerChat);
     const { merged } = await this.mergeDuplicateChats(businessId).catch(() => ({ merged: 0 }));
     console.log(
       `📥 Sync ${businessId}: ${targets.length} chats, ${imported} mensajes nuevos, ${failed} con error`,
     );
     return { chats: targets.length, imported, failed, merged };
+  }
+
+  /** Importa los últimos mensajes de varios chats, de a pocos a la vez. */
+  async _importChats(businessId, client, targets, messagesPerChat) {
+    const pending = [...targets];
+    const total = { imported: 0, failed: 0 };
+    const worker = async () => {
+      for (let target = pending.shift(); target; target = pending.shift()) {
+        try {
+          const chat = await client.getChatById(target.id);
+          const messages = await chat.fetchMessages({ limit: messagesPerChat });
+          const waChatId = await this.canonicalChatId(businessId, target.id);
+          const r = await importHistory(businessId, waChatId, messages, {
+            ...this._saveOpts(businessId),
+            unread: target.unreadCount,
+          });
+          total.imported += r.imported;
+        } catch (err) {
+          total.failed++;
+          console.warn(`⚠️  No se pudo importar el chat ${target.id} (${businessId}): ${err.message}`);
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    return total;
   }
 
   /**
