@@ -30,6 +30,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- El primer arranque de una línea con el disco frío superaba los 30 s que espera la librería: no aparecía el QR y la línea quedaba en error. Ahora se esperan 120 s (`START_TIMEOUT_MS`) y, si el arranque falla, se reintenta solo (hasta 5 veces); antes una línea vinculada podía quedar caída tras reiniciar el servidor.
 - El mismo mensaje recibido a la vez por varios caminos (evento en vivo, respuesta del envío, recuperación al conectar) se contaba varias veces como no leído, y podía disparar dos respuestas automáticas y dos webhooks. Ahora se guarda de a uno.
 - Un mensaje enviado desde el panel podía figurar como “Desde el teléfono” hasta refrescar.
 - `Dockerfile`: copiaba una carpeta `patches` inexistente y la imagen no se podía construir.

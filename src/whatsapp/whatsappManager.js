@@ -46,6 +46,10 @@ const SEND_JITTER_MS = Number(process.env.SEND_JITTER_MS || 1000);
 // Evita dejar un Chromium generando QRs para siempre (p.ej. una sesión restaurada vencida).
 const QR_MAX_RETRIES = Number(process.env.QR_MAX_RETRIES || 6);
 
+// Cuánto se espera a que abra el navegador y cargue WhatsApp Web. La librería trae 30 s,
+// que no alcanzan en el primer arranque con un disco lento o un servidor chico.
+const START_TIMEOUT_MS = Number(process.env.START_TIMEOUT_MS || 120_000);
+
 // Máximo de líneas abiertas a la vez en este servidor (cada una es un Chromium de
 // 150–350 MB). 0 = sin límite. Protege al host de quedarse sin memoria.
 const MAX_ACTIVE_SESSIONS = Number(process.env.MAX_ACTIVE_SESSIONS || 0);
@@ -179,8 +183,10 @@ class WhatsAppManager {
     const client = new Client({
       authStrategy: new LocalAuth({ clientId: businessId, dataPath: SESSIONS_DIR }),
       qrMaxRetries: QR_MAX_RETRIES,
+      authTimeoutMs: START_TIMEOUT_MS,
       puppeteer: {
         headless: true,
+        timeout: START_TIMEOUT_MS,
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',
@@ -193,16 +199,22 @@ class WhatsAppManager {
     this.clients.set(businessId, client);
     this._bindEvents(businessId, client);
 
-    client.initialize().catch((err) => {
+    client.initialize().catch(async (err) => {
       // Si se cerró a propósito mientras arrancaba (logout/eliminar), no es un error
       if (this.manualStops.has(businessId) && !this.clients.has(businessId)) return;
-      console.error(`❌ Error inicializando ${businessId}:`, err.message);
+      const reason = err?.message || String(err); // la librería a veces lanza un texto
+      const slow = /timeout|exceeded/i.test(reason);
+      console.error(`❌ Error inicializando ${businessId}:`, reason);
       this._setState(businessId, {
         status: 'disconnected',
         qr: null,
-        error: `No se pudo iniciar WhatsApp: ${err.message}`,
+        error: slow
+          ? 'WhatsApp tardó demasiado en abrir. Se vuelve a intentar solo en unos segundos.'
+          : `No se pudo iniciar WhatsApp: ${reason}`,
       });
-      this._destroyClient(businessId);
+      await this._destroyClient(businessId);
+      // Sin esto, una línea ya vinculada quedaba caída tras un arranque lento del servidor
+      this._scheduleReconnect(businessId);
     });
 
     return { message: 'Sesión inicializándose', status: 'initializing' };
