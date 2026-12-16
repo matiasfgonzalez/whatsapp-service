@@ -30,7 +30,10 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
-- El primer arranque de una línea con el disco frío superaba los 30 s que espera la librería: no aparecía el QR y la línea quedaba en error. Ahora se esperan 120 s (`START_TIMEOUT_MS`) y, si el arranque falla, se reintenta solo (hasta 5 veces); antes una línea vinculada podía quedar caída tras reiniciar el servidor.
+- El QR no aparecía en parte de los perfiles. WhatsApp reparte a los visitantes entre dos páginas de vinculación y lo fija con una cookie; en la nueva (`/login/`) faltan módulos que usa whatsapp-web.js 1.34.8 ([#201988](https://github.com/wwebjs/whatsapp-web.js/issues/201988)), y reintentar no servía. Ahora se borra esa cookie hasta quedar en la página compatible (`src/whatsapp/webLogin.js`). Se puede quitar cuando la librería publique su arreglo.
+- El QR que se muestra es el que pinta WhatsApp (formato nuevo, `https://wa.me/settings/linked_devices#2@…`); hay teléfonos que rechazan el que arma la librería ([#202000](https://github.com/wwebjs/whatsapp-web.js/issues/202000)).
+- Tras un cierre brusco, Chromium reabría la pestaña anterior y quedaban dos WhatsApp bloqueándose entre sí. Se descartan las pestañas guardadas antes de abrir.
+- Si una línea no logra iniciar, se reintenta sola (hasta 5 veces); antes quedaba caída. La espera de carga pasa de 30 a 120 s (`START_TIMEOUT_MS`) para discos y servidores lentos.
 - El mismo mensaje recibido a la vez por varios caminos (evento en vivo, respuesta del envío, recuperación al conectar) se contaba varias veces como no leído, y podía disparar dos respuestas automáticas y dos webhooks. Ahora se guarda de a uno.
 - Un mensaje enviado desde el panel podía figurar como “Desde el teléfono” hasta refrescar.
 - `Dockerfile`: copiaba una carpeta `patches` inexistente y la imagen no se podía construir.

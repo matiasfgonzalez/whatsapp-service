@@ -33,8 +33,9 @@ import {
   storeMediaBuffer,
   sendModeFor,
 } from '../services/mediaStore.js';
+import { LineAuth, paintedQr } from './webLogin.js';
 
-const { Client, LocalAuth, MessageMedia } = pkg;
+const { Client, MessageMedia } = pkg;
 
 const SESSIONS_DIR = './sessions';
 
@@ -181,7 +182,7 @@ class WhatsAppManager {
     console.log(`🧩 Iniciando ${businessId} (líneas abiertas: ${this.clients.size + 1}, memoria del proceso: ${rssMb} MB)`);
 
     const client = new Client({
-      authStrategy: new LocalAuth({ clientId: businessId, dataPath: SESSIONS_DIR }),
+      authStrategy: new LineAuth({ clientId: businessId, dataPath: SESSIONS_DIR }),
       qrMaxRetries: QR_MAX_RETRIES,
       authTimeoutMs: START_TIMEOUT_MS,
       puppeteer: {
@@ -223,7 +224,10 @@ class WhatsAppManager {
   _bindEvents(businessId, client) {
     client.on('qr', async (qr) => {
       try {
-        const qrImage = await qrcode.toDataURL(qr);
+        const qrImage = await qrcode.toDataURL(await paintedQr(client.pupPage, qr));
+        // Mientras tanto pudo cerrarse la línea o escanearse el código
+        if (this.clients.get(businessId) !== client) return;
+        if (!['initializing', 'waiting_qr'].includes(this.getSessionStatus(businessId))) return;
         this._setState(businessId, { status: 'waiting_qr', qr: qrImage });
         console.log(`📲 QR generado para ${businessId}`);
       } catch (err) {
