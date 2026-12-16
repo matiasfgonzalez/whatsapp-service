@@ -1,5 +1,5 @@
 import express from 'express';
-import { z } from 'zod';
+import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import { renderTemplate } from '../lib/phone.js';
 import {

@@ -4,6 +4,13 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 
 ## [Sin publicar] — 2026-12-13
 
+### Cambiado
+- Prisma 5.22 → 7.10.1 con el driver `pg` (`@prisma/adapter-pg`). El servicio ya no carga un motor nativo: en Windows, `prisma generate` e `npm install` fallaban con el backend corriendo. Tiempos de respuesta iguales. La configuración de la CLI está en `prisma.config.js`; la URL de conexión ya no va en el esquema.
+  - `npm install` genera el cliente de Prisma.
+  - Las conexiones ociosas se conservan 5 minutos (por defecto, 10 s) y las cortadas se reemplazan solas. El certificado de la base se valida siempre.
+- `zod` 3 → 4. Los mensajes genéricos de validación que salían en inglés ahora están en castellano y nombran el campo.
+- Node mínimo 22.18 (Node 20 ya no tiene soporte). Docker y CI usan Node 24. Se quita `patch-package`, sin uso.
+
 ### Rendimiento
 - Menos viajes a la base por petición. Medido con la base en São Paulo (39 ms por consulta), antes con 120 chats y después con 2.120 (109.600 mensajes), o sea con más datos: `/chats` 240 → 49 ms, `/chats/:id` 234 → 42 ms, sus mensajes 236 → 44 ms, `/stats` 214 → 84 ms, `/whatsapp/sessions` 118 → 1 ms.
   - Relaciones con JOIN en una sola consulta (`relationJoins` de Prisma) en vez de una por relación.
@@ -13,6 +20,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Límite por usuario en producción: 1.000 → 3.000 peticiones cada 15 minutos. El panel abierto, con una línea activa, agotaba el anterior.
 
 ### Seguridad
+- Docker: por un salto de línea faltante en `.dockerignore`, la carpeta `media` (adjuntos de los chats) entraba en la imagen.
+- `zod` 4 y `effect` ≥ 3.22.1 resuelven dos avisos altos. Los 16 que quedan son de dependencias internas de `whatsapp-web.js`.
 - Dependencias: `npm audit fix` sin cambios mayores (Clerk, express, ws, etc.); se quita `uuid`. 3 críticas → 0. (`3569321`)
 - Adjuntos: solo una lista cerrada de MIME (JPEG/PNG/WebP/GIF, audio y video comunes) se sirve inline; el resto se entrega como `application/octet-stream` con `attachment`, `nosniff` y `CSP: sandbox`. Cierra XSS almacenado vía SVG recibido por WhatsApp. (`57958d9`)
 - Reglas `regex`: evaluación con timeout de 50 ms en contexto `vm` y texto truncado a 1000 caracteres; se rechazan al guardar patrones con backtracking catastrófico (ReDoS). (`57958d9`)
@@ -21,6 +30,9 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- El mismo mensaje recibido a la vez por varios caminos (evento en vivo, respuesta del envío, recuperación al conectar) se contaba varias veces como no leído, y podía disparar dos respuestas automáticas y dos webhooks. Ahora se guarda de a uno.
+- Un mensaje enviado desde el panel podía figurar como “Desde el teléfono” hasta refrescar.
+- `Dockerfile`: copiaba una carpeta `patches` inexistente y la imagen no se podía construir.
 - Paginación de `GET /messages` y `GET /chats`: si dos elementos compartían fecha justo en el corte de página, uno se perdía. `nextCursor` ahora incluye el id (`<fecha ISO>_<id>`, opaco para el cliente); una fecha ISO sola sigue valiendo.
 - Estado de entrega de adjuntos enviados: quedaban en “pendiente” para siempre. WhatsApp Web devuelve el mensaje antes de subir el archivo, y los acks llegaban antes de que existiera la fila, así que se perdían. Ahora un ack temprano se guarda 2 minutos y se aplica al crear el mensaje. El estado nunca retrocede si los acks llegan desordenados. Además se relee el ack real de los salientes recientes no leídos (48 h, hasta 50) al conectar la línea y cuando el contacto escribe. Se lee del almacenamiento local de WhatsApp Web, sin tráfico extra hacia WhatsApp. Detectado con una línea real: el texto quedó “leído” y la imagen enviada un minuto después siguió “pendiente”, aunque el contacto respondió. (`699e77c`)
 - Adjuntos: desde el 2026-09-23 no se guardaba ninguno (fotos, notas de voz, stickers, entrantes y salientes) y al abrirlos se veía “no disponible”. `whatsapp-web.js` 1.34.7 bajaba los archivos con una función interna de WhatsApp Web que cambió. Se actualiza a 1.34.8, que usa la descarga propia de WhatsApp Web. El parche local por el renombre `_serialized` → `$1` se elimina: la 1.34.8 ya lo resuelve.

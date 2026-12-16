@@ -1,5 +1,6 @@
 import prisma from '../lib/prisma.js';
 import bus from '../lib/events.js';
+import { createKeyedQueue } from '../lib/keyedQueue.js';
 import { renderTemplate } from '../lib/phone.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
 import { nextMenuContext, pickRule } from './automationRules.js';
@@ -14,17 +15,7 @@ export {
 
 // Cola por conversación: si un contacto manda varios mensajes seguidos, se evalúan
 // de a uno, así el cooldown que deja la primera respuesta frena a las siguientes.
-const chatQueues = new Map();
-
-function runInChatQueue(chatId, task) {
-  const prev = chatQueues.get(chatId) || Promise.resolve();
-  const run = prev.catch(() => {}).then(task);
-  chatQueues.set(chatId, run);
-  run.finally(() => {
-    if (chatQueues.get(chatId) === run) chatQueues.delete(chatId);
-  }).catch(() => {});
-  return run;
-}
+const chatQueue = createKeyedQueue();
 
 /**
  * Procesa un mensaje entrante y, si alguna regla coincide, responde automáticamente.
@@ -136,7 +127,7 @@ export function startAutomationEngine() {
     if (evt.type !== 'message.new') return;
     const chatId = evt.data?.chat?.id;
     if (!chatId) return;
-    runInChatQueue(chatId, () => handleIncoming(evt.businessId, evt.data)).catch((err) =>
+    chatQueue.run(chatId, () => handleIncoming(evt.businessId, evt.data)).catch((err) =>
       console.error('❌ Error en motor de automatizaciones:', err.message),
     );
   });

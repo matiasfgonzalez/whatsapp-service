@@ -1,5 +1,5 @@
 import express from 'express';
-import { z } from 'zod';
+import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import { encryptApiKey } from '../lib/apiKeyHash.js';
 import { generateWebhookSecret, validateWebhookUrl } from '../lib/webhookSecurity.js';
@@ -20,11 +20,11 @@ const urlField = z
   .max(2000, 'URL demasiado larga')
   .superRefine((v, ctx) => {
     const problem = validateWebhookUrl(v);
-    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+    if (problem) ctx.addIssue({ code: 'custom', message: problem });
   });
 
 const eventsField = z
-  .array(z.enum(WEBHOOK_EVENTS, { errorMap: () => ({ message: 'Evento desconocido' }) }))
+  .array(z.enum(WEBHOOK_EVENTS, 'Evento desconocido'))
   .min(1, 'Elegí al menos un evento')
   .transform((list) => [...new Set(list)]);
 

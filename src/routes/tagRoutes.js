@@ -1,5 +1,5 @@
 import express from 'express';
-import { z } from 'zod';
+import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import { sendValidationError, audit } from '../lib/routeHelpers.js';
 
@@ -9,14 +9,16 @@ const router = express.Router();
 export const TAG_COLORS = ['green', 'blue', 'amber', 'red', 'purple', 'pink', 'teal', 'gray'];
 export const MAX_TAGS_PER_USER = 50;
 
-const tagSchema = z.object({
+// Sin valores por defecto: también valida cambios parciales, que no deben tocar el resto
+const tagFields = z.object({
   name: z
     .string()
     .trim()
     .min(1, 'El nombre es obligatorio')
     .max(30, 'Máximo 30 caracteres'),
-  color: z.enum(TAG_COLORS, { errorMap: () => ({ message: 'Color inválido' }) }).default('green'),
+  color: z.enum(TAG_COLORS, 'Color inválido'),
 });
+const tagSchema = tagFields.extend({ color: tagFields.shape.color.default('green') });
 
 const withCount = { _count: { select: { chats: true } } };
 
@@ -92,7 +94,7 @@ async function loadOwnedTag(req, res) {
 router.patch('/:id', async (req, res) => {
   const tag = await loadOwnedTag(req, res);
   if (!tag) return;
-  const parsed = tagSchema
+  const parsed = tagFields
     .partial()
     .refine((d) => Object.keys(d).length > 0, 'No hay cambios para guardar')
     .safeParse(req.body || {});

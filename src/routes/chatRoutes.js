@@ -1,5 +1,5 @@
 import express from 'express';
-import { z } from 'zod';
+import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
 import { markChatRead, messageKeyId } from '../services/messageStore.js';

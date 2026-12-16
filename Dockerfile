@@ -1,5 +1,5 @@
-# Usar una imagen ligera de Node.js v20
-FROM node:20-slim
+# Node.js 24 (LTS)
+FROM node:24-slim
 
 # ─── 1. Instalar dependencias del sistema para Puppeteer/Chromium ───
 # WhatsApp Web.js requiere de un navegador headless por detrás, y en Linux
@@ -49,18 +49,16 @@ WORKDIR /usr/src/app
 # ─── 3. Instalar dependencias de Node.js ───
 # Copiamos primero package.json y package-lock.json para aprovechar la caché de Docker
 COPY package*.json ./
-# Parches sobre dependencias (patch-package se ejecuta en postinstall)
-COPY patches ./patches
+# npm ci genera el cliente de Prisma al terminar (postinstall): necesita el esquema
+COPY prisma ./prisma/
+COPY prisma.config.js ./
+COPY src/lib/dbUrl.js ./src/lib/
 RUN npm ci
 
-# ─── 4. Generar el cliente de Prisma ───
-COPY prisma ./prisma/
-RUN npx prisma generate
-
-# ─── 5. Copiar el resto del código ───
+# ─── 4. Copiar el resto del código ───
 COPY . .
 
-# ─── 6. Exponer puertos y comando de inicio ───
+# ─── 5. Exponer puertos y comando de inicio ───
 # El puerto en el que corre tu API (por defecto 3001)
 EXPOSE 3001
 

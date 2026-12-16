@@ -7,9 +7,9 @@ generator client {
   previewFeatures = ["relationJoins"]
 }
 
+// La URL de conexión está en prisma.config.js (CLI) y src/lib/prisma.js (servicio)
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 // ─── Modelo de Usuario ───────────────────────────────────

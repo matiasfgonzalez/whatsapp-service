@@ -9,4 +9,5 @@ Dockerfile
 .dockerignore
 .git
 .vscode
-README.mdmedia
+README.md
+media

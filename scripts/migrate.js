@@ -11,19 +11,18 @@
  *   1. DIRECT_URL, si está definida
  *   2. DATABASE_URL sin "-pooler" en el host (convención de Neon)
  *   3. DATABASE_URL tal cual
+ * (la elige prisma.config.js con directDatabaseUrl)
  *
  * Si igual encuentra un lock colgado (de una ejecución anterior por el pooler),
  * reintenta una vez sin lock: hay una sola instancia que migra.
  *
  * Uso: node scripts/migrate.js deploy | node scripts/migrate.js dev --create-only --name x
  */
-import 'dotenv/config';
 import { spawnSync } from 'node:child_process';
-import { directDatabaseUrl } from '../src/lib/dbUrl.js';
 
 function run(args, extraEnv) {
   const result = spawnSync('npx', ['prisma', 'migrate', ...args], {
-    env: { ...process.env, DATABASE_URL: directDatabaseUrl(), ...extraEnv },
+    env: { ...process.env, ...extraEnv },
     encoding: 'utf8',
     shell: process.platform === 'win32',
     stdio: ['inherit', 'pipe', 'pipe'],

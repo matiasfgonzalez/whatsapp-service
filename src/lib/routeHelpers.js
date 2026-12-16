@@ -58,30 +58,13 @@ export function sendManagerError(res, err) {
 }
 
 /**
- * Mensaje en castellano para los errores genéricos de zod (los propios de cada
- * esquema ya vienen escritos). Campo faltante o de tipo incorrecto.
- */
-export function issueMessage(issue) {
-  const field = issue.path.at(-1);
-  const name = typeof field === 'string' ? `"${field}"` : 'Un campo';
-  if (issue.code === 'invalid_type') {
-    if (issue.received === 'undefined' || issue.received === 'null') {
-      return `Campo ${name} es obligatorio`.replace('Campo Un campo', 'Falta un campo');
-    }
-    return `${typeof field === 'string' ? `Campo ${name}` : 'Un campo'}: tipo inválido (se esperaba ${issue.expected})`;
-  }
-  if (issue.code === 'invalid_date') return `${typeof field === 'string' ? `Campo ${name}` : 'Fecha'}: fecha inválida`;
-  return issue.message;
-}
-
-/**
  * Responde 400 con el detalle de un error de validación de zod.
  */
 export function sendValidationError(res, zodError) {
   const fields = {};
   for (const issue of zodError.issues) {
     const key = issue.path.join('.') || '_';
-    fields[key] ??= issueMessage(issue);
+    fields[key] ??= issue.message;
   }
   res.status(400).json({
     error: Object.values(fields)[0] || 'Datos inválidos',

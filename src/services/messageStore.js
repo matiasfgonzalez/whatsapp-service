@@ -1,4 +1,5 @@
 import prisma from '../lib/prisma.js';
+import { createKeyedQueue } from '../lib/keyedQueue.js';
 import bus from '../lib/events.js';
 import { MEDIA_LABEL } from './mediaStore.js';
 import { maxStatus, rememberAck, statusesBelow, takeEarlyAck } from './ackSync.js';
@@ -307,6 +308,8 @@ async function touchChat(
   });
 }
 
+const saveQueue = createKeyedQueue();
+
 /**
  * Upsert de un mensaje por (businessId, waMessageId), tolerante a carreras:
  * `message_create` y la respuesta de `sendMessage()` pueden llegar casi a la vez.
@@ -377,11 +380,17 @@ async function findSibling(chatId, waMessageId, direction) {
  *   resolveChatId traduce ids "@lid" al número ("@c.us") para que cada persona
  *   tenga una sola conversación.
  */
-export async function saveWaMessage(
-  businessId,
-  msg,
-  { source, resolveChatId } = {},
-) {
+export function saveWaMessage(businessId, msg, opts = {}) {
+  const waMessageId = serializeId(msg?.id);
+  // El mismo mensaje puede llegar a la vez por varios caminos (evento en vivo, respuesta
+  // del envío, recuperación al conectar). De a uno, sólo el primero lo da por nuevo: si no,
+  // se contaría dos veces como no leído y el bot respondería dos veces.
+  return saveQueue.run(`${businessId}:${messageKeyId(waMessageId) ?? waMessageId}`, () =>
+    persistWaMessage(businessId, msg, opts),
+  );
+}
+
+async function persistWaMessage(businessId, msg, { source, resolveChatId }) {
   const waMessageId = serializeId(msg?.id);
   if (!waMessageId) {
     console.warn(
@@ -425,7 +434,7 @@ export async function saveWaMessage(
         waMessageId,
       },
     },
-    select: { id: true, authorName: true },
+    select: { id: true, authorName: true, source: true },
   });
 
   const authorInfo = await describeAuthor(msg, waChatId, resolveChatId);
@@ -517,6 +526,9 @@ export async function saveWaMessage(
       userId: business.userId,
     });
     bus.publish('chat.updated', businessId, { chat, userId: business.userId });
+  } else if (source && existing.source !== source) {
+    // El evento de WhatsApp ganó y lo guardó como enviado desde el teléfono: avisar el origen real
+    bus.publish('message.updated', businessId, { message, chatId: chat.id, userId: business.userId });
   }
 
   return { chat, message, created: !existing };

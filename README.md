@@ -104,7 +104,7 @@ Permite a múltiples negocios o usuarios conectar sus cuentas de WhatsApp simult
 
 ## 📋 Requisitos Previos
 
-- **Node.js** >= 18.x (se usa ES Modules y `--watch`)
+- **Node.js** 24 LTS recomendado (mínimo 22.18)
 - **npm** >= 9.x
 - **Google Chrome / Chromium** instalado en el sistema (requerido por Puppeteer/whatsapp-web.js)
 - **Base de datos PostgreSQL** (recomendado: [Neon](https://neon.tech))
@@ -122,7 +122,7 @@ Permite a múltiples negocios o usuarios conectar sus cuentas de WhatsApp simult
 git clone <url-del-repositorio>
 cd whatsapp-service
 
-# 2. Instalar dependencias
+# 2. Instalar dependencias (también genera el cliente de Prisma)
 npm install
 
 # 3. Configurar variables de entorno
@@ -134,13 +134,10 @@ cp .env.example .env
 #     usan conexión directa: DIRECT_URL o la URL de Neon sin "-pooler")
 npm run migrate
 
-# 5. Generar el cliente de Prisma
-npx prisma generate
-
-# 6. Iniciar en desarrollo (con hot-reload)
+# 5. Iniciar en desarrollo (con hot-reload)
 npm run dev
 
-# 6b. O iniciar en producción
+# 5b. O iniciar en producción
 npm start
 ```
 
@@ -1328,9 +1325,8 @@ Un **microservicio backend** que expone WhatsApp como un canal de mensajería ac
 | [whatsapp-web.js](https://wwebjs.dev/)                                 | ^1.34.6 | Cliente de WhatsApp Web vía Puppeteer      |
 | [qrcode](https://www.npmjs.com/package/qrcode)                         | ^1.5.4  | Generación de QR en base64                 |
 | [@clerk/express](https://clerk.com/docs)                               | latest  | Verificación de JWT de Clerk en backend    |
-| [@prisma/client](https://www.prisma.io/)                               | ^5.x    | ORM para acceder a PostgreSQL              |
-| [prisma](https://www.prisma.io/)                                       | ^5.x    | CLI y motor de migraciones                 |
-| [uuid](https://www.npmjs.com/package/uuid)                             | latest  | Generación de UUIDs                        |
+| [@prisma/client](https://www.prisma.io/) + `@prisma/adapter-pg`        | ^7.10   | ORM para acceder a PostgreSQL              |
+| [prisma](https://www.prisma.io/)                                       | ^7.10   | CLI y motor de migraciones                 |
 | [helmet](https://helmetjs.github.io/)                                  | ^8.1.0  | Headers de seguridad HTTP                  |
 | [cors](https://www.npmjs.com/package/cors)                             | ^2.8.6  | Cross-Origin Resource Sharing              |
 | [express-rate-limit](https://www.npmjs.com/package/express-rate-limit) | ^8.2.1  | Limitación de requests por IP              |

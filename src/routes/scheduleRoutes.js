@@ -1,6 +1,6 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { z } from 'zod';
+import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import { normalizePhone, isWaChatId } from '../lib/phone.js';
 import {
@@ -33,9 +33,7 @@ const scheduleSchema = z.object({
     }),
   // Repetición: none (una vez) | daily | weekdays | weekly | monthly
   recurrence: z
-    .enum(['none', ...RECURRENCES], {
-      errorMap: () => ({ message: 'Repetición inválida' }),
-    })
+    .enum(['none', ...RECURRENCES], 'Repetición inválida')
     .default('none'),
   // Último día en que puede enviarse (inclusive). Vacío = sin fin
   recurrenceUntil: z.coerce.date().nullish(),

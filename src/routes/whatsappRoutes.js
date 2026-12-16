@@ -1,5 +1,5 @@
 import express from 'express';
-import { z } from 'zod';
+import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
 import {
@@ -24,10 +24,10 @@ import { receiveFile, uploadedFile } from '../lib/upload.js';
 const router = express.Router();
 
 const sendSchema = z.object({
-  businessId: z.string({ required_error: 'Campo "businessId" es obligatorio' }).trim().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
-  to: z.string({ required_error: 'Campo "to" es obligatorio' }).trim().min(1, 'Campo "to" es obligatorio'),
+  businessId: z.string().trim().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
+  to: z.string().trim().min(1, 'Campo "to" es obligatorio'),
   message: z
-    .string({ required_error: 'Campo "message" es obligatorio' })
+    .string()
     .trim()
     .min(1, 'Campo "message" es obligatorio')
     .max(4096, 'El mensaje no puede superar 4096 caracteres'),
@@ -147,8 +147,8 @@ router.post('/send', ownsBody, async (req, res) => {
 });
 
 const sendMediaSchema = z.object({
-  businessId: z.string({ required_error: 'Campo "businessId" es obligatorio' }).trim().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
-  to: z.string({ required_error: 'Campo "to" es obligatorio' }).trim().min(1, 'Campo "to" es obligatorio'),
+  businessId: z.string().trim().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
+  to: z.string().trim().min(1, 'Campo "to" es obligatorio'),
   caption: z.string().trim().max(1024, 'El texto no puede superar 1024 caracteres').optional(),
 });
 
