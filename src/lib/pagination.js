@@ -17,14 +17,18 @@ export function parseCursor(value) {
   return { date, id: cut < 0 ? null : value.slice(cut + 1) };
 }
 
-/** Condición de Prisma para seguir después del cursor, ordenando por `field` e id descendentes. */
-export function afterCursor(cursor, field) {
+/**
+ * Condición de Prisma para seguir después del cursor, ordenando por `field` e id
+ * descendentes (o ascendentes con `ascending`: "los más viejos primero").
+ */
+export function afterCursor(cursor, field, { ascending = false } = {}) {
   if (!cursor) return {};
-  if (!cursor.id) return { [field]: { lt: cursor.date } };
+  const past = ascending ? 'gt' : 'lt';
+  if (!cursor.id) return { [field]: { [past]: cursor.date } };
   return {
     // Redundante con el OR, pero es lo que permite entrar directo por el índice
-    [field]: { lte: cursor.date },
-    AND: [{ OR: [{ [field]: { lt: cursor.date } }, { id: { lt: cursor.id } }] }],
+    [field]: { [ascending ? 'gte' : 'lte']: cursor.date },
+    AND: [{ OR: [{ [field]: { [past]: cursor.date } }, { id: { [past]: cursor.id } }] }],
   };
 }
 

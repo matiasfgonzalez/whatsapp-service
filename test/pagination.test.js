@@ -29,6 +29,15 @@ test('el cursor va y vuelve, y acepta una fecha sola', () => {
   for (const bad of ['', 'x', 'x_1', undefined, ['a'], null]) assert.equal(parseCursor(bad), null);
 });
 
+test('afterCursor ascendente: los más viejos primero', () => {
+  const date = new Date('2026-12-18T10:00:00Z');
+  assert.deepEqual(afterCursor({ date, id: null }, 'lastMessageAt', { ascending: true }), { lastMessageAt: { gt: date } });
+  assert.deepEqual(afterCursor({ date, id: 'x' }, 'lastMessageAt', { ascending: true }), {
+    lastMessageAt: { gte: date },
+    AND: [{ OR: [{ lastMessageAt: { gt: date } }, { id: { gt: 'x' } }] }],
+  });
+});
+
 test('afterCursor: sin cursor, solo fecha, y fecha con id', () => {
   const date = new Date(0);
   assert.deepEqual(afterCursor(null, 'timestamp'), {});

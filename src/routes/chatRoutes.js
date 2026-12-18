@@ -86,10 +86,12 @@ async function loadOwnedChat(req, res, { detail = false } = {}) {
  * (sin cursor) empieza por las fijadas que cumplan el filtro, la última fijada primero;
  * las páginas siguientes nunca las repiten.
  * Query: businessId?, search?, filter=all|unread|archived, tag? (id de etiqueta),
+ *        order=newest|oldest (oldest: las que esperan hace más tiempo primero),
  *        limit (1-100), cursor (`nextCursor` de la página anterior)
  */
 router.get('/', async (req, res) => {
   const { businessId, search, filter = 'all', cursor, tag } = req.query;
+  const ascending = req.query.order === 'oldest';
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 40, 1), 100);
 
   const where = {
@@ -107,7 +109,7 @@ router.get('/', async (req, res) => {
     if (!parsed) {
       return res.status(400).json({ error: 'Cursor inválido', code: 'VALIDATION' });
     }
-    Object.assign(where, afterCursor(parsed, 'lastMessageAt'));
+    Object.assign(where, afterCursor(parsed, 'lastMessageAt', { ascending }));
   }
 
   if (typeof search === 'string' && search.trim()) {
@@ -131,7 +133,9 @@ router.get('/', async (req, res) => {
       : [],
     prisma.chat.findMany({
       where: { ...where, pinnedAt: null },
-      orderBy: [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
+      orderBy: ascending
+        ? [{ lastMessageAt: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }]
+        : [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
       take: limit,
       select: chatSelect,
     }),
