@@ -34,11 +34,16 @@ export function afterCursor(cursor, field, { ascending = false } = {}) {
 
 /**
  * Suma condiciones a un `where` de Prisma sin pisar las listas `AND` de ninguno de los
- * dos (p. ej. el cursor y el filtro de "Esperando" usan `AND`). Modifica y devuelve `where`.
+ * dos (p. ej. el cursor y el filtro de "Esperando" usan `AND`), ni los rangos sobre un
+ * mismo campo. Modifica y devuelve `where`.
  */
 export function mergeWhere(where, extra) {
   const { AND: extraAnd, ...rest } = extra || {};
-  Object.assign(where, rest);
+  // Dos condiciones sobre el mismo campo (`{ gt: ahora }` y `{ gte: cursor }`) se juntan
+  const isRange = (v) => v && typeof v === 'object' && !(v instanceof Date) && !Array.isArray(v);
+  for (const [key, value] of Object.entries(rest)) {
+    where[key] = isRange(where[key]) && isRange(value) ? { ...where[key], ...value } : value;
+  }
   if (extraAnd?.length) where.AND = [...(where.AND || []), ...extraAnd];
   return where;
 }

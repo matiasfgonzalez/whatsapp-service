@@ -59,3 +59,14 @@ test('mergeWhere suma los AND del cursor y del filtro sin pisarlos', () => {
   assert.deepEqual(mergeWhere({ a: 1 }, {}), { a: 1 });
   assert.deepEqual(mergeWhere({ a: 1 }, { b: 2 }), { a: 1, b: 2 });
 });
+
+test('mergeWhere junta los rangos sobre un mismo campo (filtro de pospuestas + cursor)', () => {
+  const now = new Date('2026-12-19T10:00:00Z');
+  const at = new Date('2026-12-20T09:00:00Z');
+  const where = mergeWhere({ snoozedUntil: { gt: now } }, afterCursor({ date: at, id: 'x' }, 'snoozedUntil', { ascending: true }));
+  assert.deepEqual(where.snoozedUntil, { gt: now, gte: at });
+  assert.equal(where.AND.length, 1);
+  // Una fecha suelta o un valor simple se reemplazan, no se mezclan
+  assert.deepEqual(mergeWhere({ d: now }, { d: at }), { d: at });
+  assert.deepEqual(mergeWhere({ archived: false }, { archived: true }), { archived: true });
+});

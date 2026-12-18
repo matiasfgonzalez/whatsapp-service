@@ -635,7 +635,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 
 | Método  | Ruta                  | Descripción |
 | ------- | --------------------- | ----------- |
-| `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|snoozed\|archived&tag=<tagId>&order=newest\|oldest&cursor=`. `unread` ("Esperando") excluye las pospuestas vigentes; `snoozed` las lista. Cada chat trae `tags: [{ id, name, color }]`, `pinnedAt` y `snoozedUntil`. La primera página empieza por las fijadas |
+| `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|snoozed\|archived&tag=<tagId>&order=newest\|oldest&cursor=`. `unread` ("Esperando") excluye las pospuestas vigentes; `snoozed` las lista por la hora en que vuelven, la más próxima primero (ahí `order` no se usa). Cada chat trae `tags: [{ id, name, color }]`, `pinnedAt` y `snoozedUntil`. La primera página empieza por las fijadas |
 | `GET`   | `/:chatId`            | Detalle (incluye `tags` y `notesCount`) |
 | `GET`   | `/:chatId/messages`   | Mensajes `?before=<ISO>&beforeId=&limit=` (orden cronológico). Cada uno trae `reactions: [{ emoji, fromMe, senderName, senderPhone, timestamp }]` (una por persona), `editedAt` (editado en WhatsApp) y `revokedAt` (eliminado para todos: llega sin contenido) |
 | `GET`   | `/:chatId/shared`     | Archivos compartidos `?kind=media\|docs\|links&before=&beforeId=&limit=` (más nuevos primero; sin cursor trae `counts` de cada tipo). Sin eliminados; `cached` dice si el archivo ya está en el servidor |

@@ -87,13 +87,17 @@ async function loadOwnedChat(req, res, { detail = false } = {}) {
  * (sin cursor) empieza por las fijadas que cumplan el filtro, la última fijada primero;
  * las páginas siguientes nunca las repiten.
  * Query: businessId?, search?, filter=all|unread|snoozed|archived, tag? (id de etiqueta),
- *        (unread = "Esperando": sin leer y no pospuestas; snoozed = pospuestas vigentes)
+ *        (unread = "Esperando": sin leer y no pospuestas; snoozed = pospuestas vigentes,
+ *        ordenadas por la hora en que vuelven, la más próxima primero)
  *        order=newest|oldest (oldest: las que esperan hace más tiempo primero),
  *        limit (1-100), cursor (`nextCursor` de la página anterior)
  */
 router.get('/', async (req, res) => {
   const { businessId, search, filter = 'all', cursor, tag } = req.query;
-  const ascending = req.query.order === 'oldest';
+  // Pospuestas: primero las que vuelven antes. Si no, por el último mensaje.
+  const snoozedView = filter === 'snoozed';
+  const sortField = snoozedView ? 'snoozedUntil' : 'lastMessageAt';
+  const ascending = snoozedView || req.query.order === 'oldest';
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 40, 1), 100);
 
   const where = {
@@ -113,7 +117,7 @@ router.get('/', async (req, res) => {
       return res.status(400).json({ error: 'Cursor inválido', code: 'VALIDATION' });
     }
     // El cursor y el filtro de "Esperando" usan `AND`: hay que sumarlos, no pisar uno con otro
-    mergeWhere(where, afterCursor(parsed, 'lastMessageAt', { ascending }));
+    mergeWhere(where, afterCursor(parsed, sortField, { ascending }));
   }
 
   if (typeof search === 'string' && search.trim()) {
@@ -138,8 +142,8 @@ router.get('/', async (req, res) => {
     prisma.chat.findMany({
       where: { ...where, pinnedAt: null },
       orderBy: ascending
-        ? [{ lastMessageAt: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }]
-        : [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
+        ? [{ [sortField]: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }]
+        : [{ [sortField]: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
       take: limit,
       select: chatSelect,
     }),
@@ -152,7 +156,7 @@ router.get('/', async (req, res) => {
   res.json({
     chats: [...pinned, ...chats].map(serializeChat),
     nextCursor:
-      chats.length === limit && last?.lastMessageAt ? encodeCursor(last.lastMessageAt, last.id) : null,
+      chats.length === limit && last?.[sortField] ? encodeCursor(last[sortField], last.id) : null,
   });
 });
 
