@@ -139,6 +139,8 @@ model Message {
   @@unique([businessId, waMessageId])
   @@index([chatId, timestamp])
   @@index([businessId, timestamp])
+  // Búsqueda de texto (requiere la extensión pg_trgm, la crea la migración)
+  @@index([body(ops: raw("gin_trgm_ops"))], type: Gin, map: "messages_body_trgm_idx")
   @@map("messages")
 }
 

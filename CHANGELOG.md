@@ -16,6 +16,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
   - Relaciones con JOIN en una sola consulta (`relationJoins` de Prisma) en vez de una por relación.
   - Identidad en memoria durante `AUTH_CACHE_SECONDS` (30; 0 la apaga). La firma y el vencimiento se comprueban siempre. Crear, regenerar o desactivar una API Key tiene efecto inmediato, aun con peticiones en curso. Las rutas de usuario y de API Keys leen siempre de la base.
   - El “último uso” de la API Key se escribe como mucho una vez por minuto, y el perfil de Clerk se sincroniza en segundo plano.
+- Búsqueda en los mensajes con índice de trigramas (`pg_trgm`, migración `message_body_search`). Con 200.000 mensajes en una línea, un texto que aparece poco o nada bajaba de 110 a 43-51 ms (el viaje a la base son unos 40). Los textos frecuentes siguen igual (45 ms). Las búsquedas de 2 letras no usan el índice y quedan como antes.
 - `GET /messages` recorría el historial completo del usuario para devolver una página. Ahora pide los últimos de cada línea por índice y los une: 162 → 45 ms con 109.600 mensajes, y ya no crece con el historial.
 - Límite por usuario en producción: 1.000 → 3.000 peticiones cada 15 minutos. El panel abierto, con una línea activa, agotaba el anterior.
 
