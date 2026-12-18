@@ -5,6 +5,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 ## [Sin publicar] — 2026-12-13
 
 ### Cambiado
+- Dependencias menores al día: express 5.3.0, helmet 8.3.1, dotenv 17.4.2 (sin cambios mayores). 136 tests, chequeo de sintaxis, arranque aislado con cabeceras de seguridad y rutas probadas contra la base.
 - Prisma 5.22 → 7.10.1 con el driver `pg` (`@prisma/adapter-pg`). El servicio ya no carga un motor nativo: en Windows, `prisma generate` e `npm install` fallaban con el backend corriendo. Tiempos de respuesta iguales. La configuración de la CLI está en `prisma.config.js`; la URL de conexión ya no va en el esquema.
   - `npm install` genera el cliente de Prisma.
   - Las conexiones ociosas se conservan 5 minutos (por defecto, 10 s) y las cortadas se reemplazan solas. El certificado de la base se valida siempre.
