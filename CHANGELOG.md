@@ -15,6 +15,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Node mínimo 22.18 (Node 20 ya no tiene soporte). Docker y CI usan Node 24. Se quita `patch-package`, sin uso.
 
 ### Rendimiento
+- `GET /chats` calcula `waitingSince` en paralelo con la lista (para las 300 conversaciones con no leídos más recientes del usuario o de la línea; las demás usan la hora del último mensaje). Con la base en São Paulo, la lista bajó de 86 a 47 ms.
 - Menos viajes a la base por petición. Medido con la base en São Paulo (39 ms por consulta), antes con 120 chats y después con 2.120 (109.600 mensajes), o sea con más datos: `/chats` 240 → 49 ms, `/chats/:id` 234 → 42 ms, sus mensajes 236 → 44 ms, `/stats` 214 → 84 ms, `/whatsapp/sessions` 118 → 1 ms.
   - Relaciones con JOIN en una sola consulta (`relationJoins` de Prisma) en vez de una por relación.
   - Identidad en memoria durante `AUTH_CACHE_SECONDS` (30; 0 la apaga). La firma y el vencimiento se comprueban siempre. Crear, regenerar o desactivar una API Key tiene efecto inmediato, aun con peticiones en curso. Las rutas de usuario y de API Keys leen siempre de la base.

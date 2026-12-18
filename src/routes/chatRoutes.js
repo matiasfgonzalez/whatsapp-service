@@ -131,7 +131,7 @@ router.get('/', async (req, res) => {
   }
 
   const firstPage = !(typeof cursor === 'string' && cursor);
-  const [pinned, chats] = await Promise.all([
+  const [pinned, chats, since] = await Promise.all([
     firstPage
       ? prisma.chat.findMany({
           where: { ...where, pinnedAt: { not: null } },
@@ -148,19 +148,18 @@ router.get('/', async (req, res) => {
       take: limit,
       select: chatSelect,
     }),
+    // Desde cuándo esperan las que tienen no leídos (el primer mensaje sin responder)
+    waitingSince(prisma, {
+      userId: req.user.id,
+      businessId: typeof businessId === 'string' && businessId ? businessId : null,
+      ignoredTypes: [...IGNORED_TYPES],
+    }),
   ]);
 
   // Fotos de perfil que faltan o vencieron: se piden en segundo plano y llegan por SSE
   whatsappManager.queueAvatars([...pinned, ...chats]);
 
-  // Desde cuándo esperan las que tienen algo sin leer (el primer mensaje sin responder)
   const page = [...pinned, ...chats];
-  const since = await waitingSince(
-    prisma,
-    page.filter((c) => c.unreadCount > 0).map((c) => c.id),
-    { ignoredTypes: [...IGNORED_TYPES] },
-  );
-
   const last = chats.at(-1);
   res.json({
     chats: page.map((c) => ({ ...serializeChat(c), waitingSince: since.get(c.id) ?? null })),

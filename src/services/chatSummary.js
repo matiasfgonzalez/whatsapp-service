@@ -81,14 +81,14 @@ export async function responseStats(db, { userId, businessId = null, since, igno
 }
 
 /**
- * Desde cuándo espera cada conversación: el primer mensaje del cliente después de la
- * última respuesta de una persona (las automáticas y programadas no cuentan como
- * respuesta). Una sola consulta para toda la página; usa el índice (chat_id, timestamp).
- * @param {string[]} chatIds
+ * Desde cuándo espera cada conversación con no leídos del usuario: el primer mensaje del
+ * cliente después de la última respuesta de una persona (las automáticas y programadas
+ * no cuentan como respuesta). No depende de la página, así que corre en paralelo con la
+ * lista; toma las `limit` con no leídos más recientes (las demás caen en `lastMessageAt`).
+ * Usa el índice (chat_id, timestamp).
  * @returns {Promise<Map<string, Date>>} sólo las que tienen algo sin responder
  */
-export async function waitingSince(db, chatIds, { ignoredTypes }) {
-  if (!chatIds.length) return new Map();
+export async function waitingSince(db, { userId, businessId = null, ignoredTypes, limit = 300 }) {
   const rows = await db.$queryRaw`
     SELECT c.id,
       (SELECT MIN(m."timestamp") FROM messages m
@@ -99,6 +99,11 @@ export async function waitingSince(db, chatIds, { ignoredTypes }) {
                 AND COALESCE(o.source, '') NOT IN ('automation', 'schedule')),
             '-infinity'::timestamp)) AS since
     FROM chats c
-    WHERE c.id = ANY(${chatIds})`;
+    JOIN businesses b ON b.id = c.business_id
+    WHERE b.user_id = ${userId} AND b.active
+      AND (${businessId}::text IS NULL OR b.business_id = ${businessId})
+      AND c.unread_count > 0
+    ORDER BY c.last_message_at DESC NULLS LAST
+    LIMIT ${limit}`;
   return new Map(rows.filter((r) => r.since).map((r) => [r.id, new Date(r.since)]));
 }
