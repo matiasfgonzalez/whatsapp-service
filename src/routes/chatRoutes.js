@@ -4,6 +4,7 @@ import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
 import { markChatRead, messageKeyId, VISIBLE_TYPE } from '../services/messageStore.js';
 import { REACTION_SELECT, withReactions } from '../services/reactions.js';
+import { SHARED_KINDS, sharedWhere, toSharedItem } from '../services/sharedFiles.js';
 import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
@@ -175,6 +176,44 @@ router.get('/:chatId/messages', async (req, res) => {
   res.json({
     messages: rows.reverse().map(withReactions),
     hasMore: rows.length === limit,
+  });
+});
+
+/**
+ * GET /chats/:chatId/shared — Archivos compartidos: kind=media (fotos y videos) | docs |
+ * links. Más nuevos primero, paginado con before + beforeId. Sin cursor trae además los
+ * totales de cada tipo.
+ */
+router.get('/:chatId/shared', async (req, res) => {
+  const kind = SHARED_KINDS.includes(req.query.kind) ? req.query.kind : 'media';
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 30, 1), 60);
+  const before = typeof req.query.before === 'string' ? new Date(req.query.before) : null;
+  const beforeId = typeof req.query.beforeId === 'string' ? req.query.beforeId : null;
+  const cursor =
+    before && !isNaN(before) && beforeId
+      ? { AND: [{ OR: [{ timestamp: { lt: before } }, { timestamp: before, id: { lt: beforeId } }] }] }
+      : {};
+
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  const where = (k) => ({ chatId: chat.id, type: VISIBLE_TYPE, ...sharedWhere(k) });
+  const [rows, counts] = await Promise.all([
+    prisma.message.findMany({
+      // El tipo de "media"/"docs" pisa al de VISIBLE_TYPE (es más estricto)
+      where: { ...where(kind), ...cursor },
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      take: limit,
+    }),
+    Object.keys(cursor).length
+      ? null
+      : Promise.all(SHARED_KINDS.map((k) => prisma.message.count({ where: where(k) }))).then((n) =>
+          Object.fromEntries(SHARED_KINDS.map((k, i) => [k, n[i]])),
+        ),
+  ]);
+  res.json({
+    items: rows.map((m) => toSharedItem(m, kind)),
+    hasMore: rows.length === limit,
+    ...(counts && { counts }),
   });
 });
 

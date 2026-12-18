@@ -638,6 +638,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|archived&tag=<tagId>&cursor=`. Cada chat trae `tags: [{ id, name, color }]` |
 | `GET`   | `/:chatId`            | Detalle (incluye `tags` y `notesCount`) |
 | `GET`   | `/:chatId/messages`   | Mensajes `?before=<ISO>&beforeId=&limit=` (orden cronológico). Cada uno trae `reactions: [{ emoji, fromMe, senderName, senderPhone, timestamp }]` (una por persona), `editedAt` (editado en WhatsApp) y `revokedAt` (eliminado para todos: llega sin contenido) |
+| `GET`   | `/:chatId/shared`     | Archivos compartidos `?kind=media\|docs\|links&before=&beforeId=&limit=` (más nuevos primero; sin cursor trae `counts` de cada tipo). Sin eliminados; `cached` dice si el archivo ya está en el servidor |
 | `POST`  | `/:chatId/attachments` | Enviar archivo (multipart): `file`, `caption?`, `replyTo?`, `voice?` (`true`: nota de voz; audio Opus en WebM u Ogg, sin `caption`). Máx. `MEDIA_UPLOAD_MAX_MB` |
 | `POST`  | `/:chatId/messages`   | Responder `{ body, replyTo?, quotedMessageId? }`. `replyTo` = id interno de un mensaje del chat a citar; `quotedMessageId` = id de WhatsApp. Los mensajes traen `quotedKey`, `quotedBody`, `quotedAuthor`, `quotedFromMe` |
 | `POST`  | `/:chatId/read`       | Marca leído (DB + tildes azules en WhatsApp) |
