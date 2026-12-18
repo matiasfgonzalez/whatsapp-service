@@ -59,6 +59,9 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Conteo de no leídos por línea excluye archivados; `logout` devuelve el código correcto; `PATCH` vacíos → 400; validación de zona horaria IANA. (`d8517ea`, `57958d9`)
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
+### Arreglado
+- Al unir una conversación `@lid` con la del número de la misma persona se perdían sus etiquetas y notas internas (se borraban en cascada con el chat `@lid`), y también si estaba fijada o con el bot en pausa. Ahora pasan a la conversación que queda: etiquetas sin repetir, notas, fijada, la pausa más larga y la regla de la última respuesta automática. Probado con una base falsa (`test/mergeLidChats.test.js`) y contra Postgres con un negocio desechable.
+
 ### Agregado
 - Conversaciones fijadas: `PATCH /chats/:id { pinned }` las deja arriba de `GET /chats`, la última fijada primero (máximo 5 por usuario, `409 PIN_LIMIT`). Sólo la primera página las trae y respetan el filtro y la búsqueda; las siguientes no las repiten. Archivar desfija y fijar una archivada la devuelve a la bandeja. Es una marca del panel, no cambia nada en WhatsApp. Columna `pinned_at` (migración `20261219020000_chat_pinned`).
 - `GET /chats/:id/shared?kind=media|docs|links`: fotos y videos, documentos y mensajes con enlaces de una conversación, paginados, con los totales de cada tipo. No incluye lo eliminado para todos ni expone la ruta del archivo en el servidor; `cached` indica si ya está guardado. Con la línea real (sólo lectura): 27 de 43 chats con archivos, 84 ms de mediana.

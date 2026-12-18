@@ -60,9 +60,9 @@ const businessCache = new Map();
  * Resuelve el registro Business a partir del businessId humano.
  * Cachea el resultado porque se consulta en cada mensaje.
  */
-export async function resolveBusiness(businessId) {
+export async function resolveBusiness(businessId, db = prisma) {
   if (businessCache.has(businessId)) return businessCache.get(businessId);
-  const business = await prisma.business.findUnique({
+  const business = await db.business.findUnique({
     where: { businessId },
     select: {
       id: true,
@@ -712,20 +712,48 @@ export async function markChatRead(chatId) {
   });
 }
 
+const laterDate = (a, b) => (!a ? (b ?? null) : !b ? a : a.getTime() >= b.getTime() ? a : b);
+
+/**
+ * Datos de la conversación que queda al unir una @lid (`lidChat`) con la del número
+ * (`target`): suma los no leídos, toma el último mensaje más nuevo y no pierde lo que
+ * se haya marcado en el panel sobre cualquiera de las dos (fijada, pausa del bot).
+ */
+export function mergedChatData(lidChat, target, phone) {
+  const lidNewer = (lidChat.lastMessageAt?.getTime() ?? 0) > (target.lastMessageAt?.getTime() ?? 0);
+  const latest = lidNewer ? lidChat : target;
+  const lastAutoReplyAt = laterDate(lidChat.lastAutoReplyAt, target.lastAutoReplyAt);
+  const autoFrom = lastAutoReplyAt && lastAutoReplyAt === lidChat.lastAutoReplyAt ? lidChat : target;
+  return {
+    name: target.name || lidChat.name,
+    phone,
+    unreadCount: (target.unreadCount ?? 0) + (lidChat.unreadCount ?? 0),
+    lastMessageAt: latest.lastMessageAt,
+    lastMessage: latest.lastMessage,
+    lastAutoReplyAt,
+    lastAutoRuleId: autoFrom.lastAutoRuleId ?? target.lastAutoRuleId ?? lidChat.lastAutoRuleId ?? null,
+    botPausedUntil: laterDate(lidChat.botPausedUntil, target.botPausedUntil),
+    pinnedAt: target.pinnedAt ?? lidChat.pinnedAt ?? null,
+    archived: !!(target.archived && lidChat.archived),
+  };
+}
+
 /**
  * Une las conversaciones "@lid" con la del número real ("@c.us") de la misma persona.
- * Mueve los mensajes (sin duplicar los que ya estaban con el otro id), conserva
- * nombre, no leídos y último mensaje, y borra el chat @lid.
+ * Mueve los mensajes (sin duplicar los que ya estaban con el otro id), las etiquetas y
+ * las notas internas, conserva nombre, no leídos, último mensaje, fijado y pausa del
+ * bot, y borra el chat @lid.
  *
  * @param {string} businessId
  * @param {(id: string) => Promise<string>} resolveChatId  traduce @lid → @c.us
+ * @param {{ db?: typeof prisma }} [options]  `db` para pruebas
  * @returns {Promise<{ merged: number, renamed: number }>}
  */
-export async function mergeLidChats(businessId, resolveChatId) {
-  const business = await resolveBusiness(businessId);
+export async function mergeLidChats(businessId, resolveChatId, { db = prisma } = {}) {
+  const business = await resolveBusiness(businessId, db);
   if (!business) return { merged: 0, renamed: 0 };
 
-  const lidChats = await prisma.chat.findMany({
+  const lidChats = await db.chat.findMany({
     where: { businessId: business.id, waChatId: { endsWith: '@lid' } },
   });
 
@@ -739,7 +767,7 @@ export async function mergeLidChats(businessId, resolveChatId) {
     if (!pnId || pnId === lidChat.waChatId || !pnId.endsWith('@c.us')) continue;
     const phone = pnId.split('@')[0];
 
-    const target = await prisma.chat.findUnique({
+    const target = await db.chat.findUnique({
       where: {
         businessId_waChatId: { businessId: business.id, waChatId: pnId },
       },
@@ -747,7 +775,7 @@ export async function mergeLidChats(businessId, resolveChatId) {
 
     // No hay chat con el número: alcanza con corregir el id del chat @lid
     if (!target) {
-      const updated = await prisma.chat.update({
+      const updated = await db.chat.update({
         where: { id: lidChat.id },
         data: { waChatId: pnId, phone },
       });
@@ -759,7 +787,8 @@ export async function mergeLidChats(businessId, resolveChatId) {
       continue;
     }
 
-    await prisma.$transaction(
+    let mergedChat = null;
+    await db.$transaction(
       async (tx) => {
         const [moving, existingTarget] = await Promise.all([
           tx.message.findMany({ where: { chatId: lidChat.id } }),
@@ -813,26 +842,25 @@ export async function mergeLidChats(businessId, resolveChatId) {
           });
         }
 
-        const latest =
-          (lidChat.lastMessageAt?.getTime() ?? 0) >
-          (target.lastMessageAt?.getTime() ?? 0)
-            ? lidChat
-            : target;
-        const lastAuto = [lidChat.lastAutoReplyAt, target.lastAutoReplyAt]
-          .filter(Boolean)
-          .sort((a, b) => b - a)[0];
+        // Etiquetas y notas del panel: borrar el chat @lid se las llevaría en cascada
+        const lidTags = await tx.chatTag.findMany({
+          where: { chatId: lidChat.id },
+          select: { tagId: true, createdAt: true },
+        });
+        if (lidTags.length) {
+          await tx.chatTag.createMany({
+            data: lidTags.map((t) => ({ chatId: target.id, tagId: t.tagId, createdAt: t.createdAt })),
+            skipDuplicates: true,
+          });
+        }
+        await tx.chatNote.updateMany({
+          where: { chatId: lidChat.id },
+          data: { chatId: target.id },
+        });
 
-        await tx.chat.update({
+        mergedChat = await tx.chat.update({
           where: { id: target.id },
-          data: {
-            name: target.name || lidChat.name,
-            phone,
-            unreadCount: target.unreadCount + lidChat.unreadCount,
-            lastMessageAt: latest.lastMessageAt,
-            lastMessage: latest.lastMessage,
-            lastAutoReplyAt: lastAuto ?? null,
-            archived: target.archived && lidChat.archived,
-          },
+          data: mergedChatData(lidChat, target, phone),
         });
         await tx.chat.delete({ where: { id: lidChat.id } });
       },
@@ -841,7 +869,7 @@ export async function mergeLidChats(businessId, resolveChatId) {
     );
 
     bus.publish('chat.updated', businessId, {
-      chat: target,
+      chat: mergedChat ?? target,
       userId: business.userId,
     });
     merged++;
