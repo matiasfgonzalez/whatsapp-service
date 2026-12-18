@@ -6,6 +6,15 @@ import { markChatRead, messageKeyId, VISIBLE_TYPE } from '../services/messageSto
 import { REACTION_SELECT, withReactions } from '../services/reactions.js';
 import { SHARED_KINDS, sharedWhere, toSharedItem } from '../services/sharedFiles.js';
 import { MAX_PINNED, chatPatchData, takesPinSlot } from '../services/chatPins.js';
+import {
+  DEFAULT_EXPORT_TZ,
+  exportDateFormatter,
+  exportFilename,
+  exportHeader,
+  exportLine,
+  validTimeZone,
+} from '../services/chatExport.js';
+import { once } from 'events';
 import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
@@ -230,6 +239,73 @@ router.get('/:chatId/shared', async (req, res) => {
     hasMore: rows.length === limit,
     ...(counts && { counts }),
   });
+});
+
+const EXPORT_BATCH = 1000;
+
+/**
+ * GET /chats/:chatId/export?tz=America/Argentina/Buenos_Aires — La conversación
+ * completa en texto (como "Exportar chat" de WhatsApp), de a lotes y en streaming.
+ * Sin adjuntos; lo eliminado para todos sale sólo como aviso. Queda en la actividad.
+ */
+router.get('/:chatId/export', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  const formatDate = exportDateFormatter(validTimeZone(req.query.tz) ?? DEFAULT_EXPORT_TZ);
+  const contactName = chat.name || (chat.phone ? `+${chat.phone}` : chat.isGroup ? 'Grupo' : 'Contacto');
+  const ctx = { formatDate, contactName, isGroup: chat.isGroup };
+
+  res.attachment(exportFilename(contactName));
+  res.type('text/plain; charset=utf-8');
+  res.set('Cache-Control', 'private, no-store');
+  // BOM: el Bloc de notas y Excel reconocen el UTF-8 (acentos y emojis)
+  res.write(
+    '\uFEFF' +
+      exportHeader(
+        { contactName, phone: chat.phone, lineName: chat.business.name || chat.business.businessId },
+        formatDate,
+      ),
+  );
+
+  let count = 0;
+  let cursor = null;
+  while (!res.destroyed) {
+    const rows = await prisma.message.findMany({
+      where: {
+        chatId: chat.id,
+        type: VISIBLE_TYPE,
+        ...(cursor && {
+          OR: [{ timestamp: { gt: cursor.timestamp } }, { timestamp: cursor.timestamp, id: { gt: cursor.id } }],
+        }),
+      },
+      orderBy: [{ timestamp: 'asc' }, { id: 'asc' }],
+      take: EXPORT_BATCH,
+      select: {
+        id: true,
+        timestamp: true,
+        direction: true,
+        body: true,
+        type: true,
+        mediaName: true,
+        author: true,
+        authorName: true,
+        authorPhone: true,
+        editedAt: true,
+        revokedAt: true,
+      },
+    });
+    if (rows.length) {
+      count += rows.length;
+      // Contrapresión: esperar a que el cliente lea (o se vaya) antes del próximo lote
+      if (!res.write(rows.map((m) => exportLine(m, ctx)).join('\n') + '\n')) {
+        await Promise.race([once(res, 'drain'), once(res, 'close')]);
+      }
+    }
+    if (rows.length < EXPORT_BATCH) break;
+    cursor = rows.at(-1);
+  }
+  res.end();
+  audit(req, 'chat.export', chat.business.businessId, { chatId: chat.id, messages: count }).catch(() => {});
 });
 
 // Tipos que el navegador puede mostrar/reproducir sin riesgo; el resto se descarga.

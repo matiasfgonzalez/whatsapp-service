@@ -643,6 +643,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `POST`  | `/:chatId/messages`   | Responder `{ body, replyTo?, quotedMessageId? }`. `replyTo` = id interno de un mensaje del chat a citar; `quotedMessageId` = id de WhatsApp. Los mensajes traen `quotedKey`, `quotedBody`, `quotedAuthor`, `quotedFromMe` |
 | `POST`  | `/:chatId/read`       | Marca leído (DB + tildes azules en WhatsApp) |
 | `POST`  | `/:chatId/sync`       | Importa historial de esa conversación |
+| `GET`   | `/:chatId/export`     | Conversación completa en texto plano (`?tz=` zona IANA; adjuntos como `[Foto]`, sin eliminados). Queda auditado como `chat.export` |
 | `PATCH` | `/:chatId`            | `{ archived?, name?, pinned?, botPausedUntil? }` — `pinned` la fija arriba de la lista (máx. 5, `409 PIN_LIMIT`; archivar desfija); `botPausedUntil` (ISO, máx. 30 días; `null` reactiva) pausa las respuestas automáticas en esa conversación |
 | `PUT`   | `/:chatId/tags`       | Reemplaza las etiquetas `{ tagIds: [] }` (máx. 20) |
 | `GET`   | `/:chatId/notes`      | Notas internas (nunca se envían al contacto), más nuevas primero |
