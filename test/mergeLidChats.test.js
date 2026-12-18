@@ -162,3 +162,9 @@ test('mergedChatData: archivada sólo si lo estaban las dos; gana la pausa más 
   assert.equal(mergedChatData({ ...a }, { ...b, archived: true }, '1').archived, true);
   assert.equal(mergedChatData({}, {}, '1').pinnedAt, null);
 });
+
+test('mergedChatData: conserva «no leída» marcada en cualquiera de las dos', () => {
+  assert.equal(mergedChatData({ markedUnread: true }, {}, '1').markedUnread, true);
+  assert.equal(mergedChatData({}, { markedUnread: true }, '1').markedUnread, true);
+  assert.equal(mergedChatData({}, {}, '1').markedUnread, false);
+});

@@ -219,15 +219,19 @@ export async function importHistory(businessId, waChatId, messages, { resolveCha
  * Se leyó en el teléfono, todo o hasta cierto punto: baja lo pendiente en el panel. Si lo último fue una
  * respuesta automática no cuenta: el envío del bot también marca el chat como leído.
  */
-export async function markReadFromPhone(businessId, waChatId, unread = 0) {
+export async function markReadFromPhone(businessId, waChatId, unread = 0, { keepMarked = false } = {}) {
   const business = await resolveBusiness(businessId);
   if (!business) return false;
   const chat = await prisma.chat.findUnique({
     where: { businessId_waChatId: { businessId: business.id, waChatId } },
-    select: { id: true, unreadCount: true },
+    select: { id: true, unreadCount: true, markedUnread: true },
   });
-  if (!chat || chat.unreadCount <= unread || (await lastIsAutomated(chat.id))) return false;
-  const updated = await prisma.chat.update({ where: { id: chat.id }, data: { unreadCount: unread } });
+  if (!chat || chat.unreadCount <= unread || (keepMarked && chat.markedUnread)) return false;
+  if (await lastIsAutomated(chat.id)) return false;
+  const updated = await prisma.chat.update({
+    where: { id: chat.id },
+    data: { unreadCount: unread, ...(unread === 0 && { markedUnread: false }) },
+  });
   bus.publish('chat.updated', businessId, { chat: updated, userId: business.userId });
   return true;
 }

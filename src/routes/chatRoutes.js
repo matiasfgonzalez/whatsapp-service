@@ -2,7 +2,7 @@ import express from 'express';
 import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
-import { markChatRead, messageKeyId, VISIBLE_TYPE } from '../services/messageStore.js';
+import { markChatRead, markedUnreadData, messageKeyId, VISIBLE_TYPE } from '../services/messageStore.js';
 import { REACTION_SELECT, withReactions } from '../services/reactions.js';
 import { SHARED_KINDS, sharedWhere, toSharedItem } from '../services/sharedFiles.js';
 import { MAX_PINNED, chatPatchData, takesPinSlot } from '../services/chatPins.js';
@@ -583,6 +583,18 @@ router.post('/:chatId/read', async (req, res) => {
     userId: req.user.id,
   });
   res.json({ success: true, seenOnWhatsApp: seen });
+});
+
+/**
+ * POST /chats/:chatId/unread — Marca como no leída, sólo en el panel (no se avisa a WhatsApp)
+ */
+router.post('/:chatId/unread', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+
+  const updated = await prisma.chat.update({ where: { id: chat.id }, data: markedUnreadData(chat) });
+  bus.publish('chat.updated', chat.business.businessId, { chat: updated, userId: req.user.id });
+  res.json({ success: true, unreadCount: updated.unreadCount });
 });
 
 /**

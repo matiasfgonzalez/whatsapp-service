@@ -642,6 +642,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `POST`  | `/:chatId/attachments` | Enviar archivo (multipart): `file`, `caption?`, `replyTo?`, `voice?` (`true`: nota de voz; audio Opus en WebM u Ogg, sin `caption`). Máx. `MEDIA_UPLOAD_MAX_MB` |
 | `POST`  | `/:chatId/messages`   | Responder `{ body, replyTo?, quotedMessageId? }`. `replyTo` = id interno de un mensaje del chat a citar; `quotedMessageId` = id de WhatsApp. Los mensajes traen `quotedKey`, `quotedBody`, `quotedAuthor`, `quotedFromMe` |
 | `POST`  | `/:chatId/read`       | Marca leído (DB + tildes azules en WhatsApp) |
+| `POST`  | `/:chatId/unread`     | Marca no leída sólo en el panel (WhatsApp no se entera); vuelve a "Esperando" con al menos 1 sin leer y la conciliación al reconectar no la pisa |
 | `POST`  | `/:chatId/sync`       | Importa historial de esa conversación |
 | `GET`   | `/:chatId/summary`    | `{ messages: { total, incoming, outgoing, automated }, firstMessageAt, response: { medianSeconds, samples } }` — tiempo de respuesta de una persona en los últimos 500 mensajes |
 | `GET`   | `/:chatId/export`     | Conversación completa en texto plano (`?tz=` zona IANA; adjuntos como `[Foto]`, sin eliminados). Queda auditado como `chat.export` |

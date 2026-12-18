@@ -62,6 +62,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- `POST /chats/:chatId/unread`: marcar como no leída desde el panel, sólo en la base (no se avisa a WhatsApp). Deja al menos 1 sin leer y conserva los que había; columna `chats.marked_unread` (migración `20261219030000_chat_marked_unread`) para que la conciliación al reconectar no la vuelva a leída. Se limpia al abrirla, al responder una persona o si se lee en el teléfono.
 - `GET /chats?order=oldest`: las conversaciones que esperan hace más tiempo primero (para atender por orden de llegada). Pagina con el mismo cursor (fecha, id) en sentido ascendente, sin saltear empates; las fijadas siguen arriba.
 - `GET /stats/response?days=7&businessId=`: mediana de lo que tarda una persona en responder en todas las conversaciones (1 a 90 días), en una sola consulta con funciones de ventana. Mismo criterio que el resumen por conversación; comparada contra ese cálculo sobre los datos reales en 7, 30 y 3650 días: resultados idénticos, 45 ms. Aparte de `/stats` para no frenarlo.
 - `GET /chats/:id/summary`: mensajes recibidos, enviados y automáticos, fecha del primer mensaje y mediana del tiempo de respuesta de una persona en los últimos 500 (desde el primer entrante sin contestar; las automáticas y programadas no cuentan como respuesta ni cortan la espera). Una consulta de 41 ms con la base en São Paulo.

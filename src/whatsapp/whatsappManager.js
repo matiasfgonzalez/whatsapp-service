@@ -436,7 +436,10 @@ class WhatsAppManager {
       // 2 s de margen: WhatsApp guarda la hora sin milisegundos
       if (chat.lastAt > (stored?.lastMessageAt?.getTime() ?? lastSeen) + 2000) behind.push(chat);
       else if (stored?.unreadCount) {
-        await markReadFromPhone(businessId, stored.waChatId, normalizeUnread(chat.unreadCount));
+        // Lo marcado como no leído en el panel no se pisa: el teléfono no lo sabe
+        await markReadFromPhone(businessId, stored.waChatId, normalizeUnread(chat.unreadCount), {
+          keepMarked: true,
+        });
       }
     }
     if (!behind.length) return;

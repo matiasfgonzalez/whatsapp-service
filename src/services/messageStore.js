@@ -325,7 +325,7 @@ async function touchChat(
         ? { unreadCount: { increment: 1 } }
         : automated
           ? {}
-          : { unreadCount: 0 }),
+          : { unreadCount: 0, markedUnread: false }),
     },
   });
 }
@@ -708,9 +708,18 @@ export async function recordFailedOutgoing(
 export async function markChatRead(chatId) {
   return prisma.chat.update({
     where: { id: chatId },
-    data: { unreadCount: 0 },
+    data: { unreadCount: 0, markedUnread: false },
   });
 }
+
+/**
+ * Datos para marcar como no leída desde el panel (sólo en nuestra DB, WhatsApp no se
+ * entera): vuelve a "Esperando" con al menos 1 sin leer y conserva los que ya tenía.
+ */
+export const markedUnreadData = (chat) => ({
+  unreadCount: Math.max(chat.unreadCount ?? 0, 1),
+  markedUnread: true,
+});
 
 const laterDate = (a, b) => (!a ? (b ?? null) : !b ? a : a.getTime() >= b.getTime() ? a : b);
 
@@ -734,6 +743,7 @@ export function mergedChatData(lidChat, target, phone) {
     lastAutoRuleId: autoFrom.lastAutoRuleId ?? target.lastAutoRuleId ?? lidChat.lastAutoRuleId ?? null,
     botPausedUntil: laterDate(lidChat.botPausedUntil, target.botPausedUntil),
     pinnedAt: target.pinnedAt ?? lidChat.pinnedAt ?? null,
+    markedUnread: !!(target.markedUnread || lidChat.markedUnread),
     archived: !!(target.archived && lidChat.archived),
   };
 }
