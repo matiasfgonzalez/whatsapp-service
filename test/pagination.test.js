@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { afterCursor, encodeCursor, mergeNewest, parseCursor } from '../src/lib/pagination.js';
+import { afterCursor, encodeCursor, mergeNewest, mergeWhere, parseCursor } from '../src/lib/pagination.js';
 
 const m = (id, min) => ({ id, timestamp: new Date(min * 60_000) });
 const ids = (list) => list.map((x) => x.id);
@@ -46,4 +46,16 @@ test('afterCursor: sin cursor, solo fecha, y fecha con id', () => {
     lastMessageAt: { lte: date },
     AND: [{ OR: [{ lastMessageAt: { lt: date } }, { id: { lt: 'x' } }] }],
   });
+});
+
+test('mergeWhere suma los AND del cursor y del filtro sin pisarlos', () => {
+  const filter = { unreadCount: { gt: 0 }, AND: [{ OR: [{ snoozedUntil: null }] }] };
+  const cursor = afterCursor({ date: new Date('2026-12-19T10:00:00Z'), id: 'x' }, 'lastMessageAt');
+  const where = mergeWhere({ ...filter }, cursor);
+  assert.equal(where.AND.length, 2);
+  assert.deepEqual(where.AND[0], filter.AND[0]);
+  assert.deepEqual(where.AND[1], cursor.AND[0]);
+  assert.deepEqual(where.lastMessageAt, cursor.lastMessageAt);
+  assert.deepEqual(mergeWhere({ a: 1 }, {}), { a: 1 });
+  assert.deepEqual(mergeWhere({ a: 1 }, { b: 2 }), { a: 1, b: 2 });
 });

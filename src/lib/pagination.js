@@ -33,6 +33,17 @@ export function afterCursor(cursor, field, { ascending = false } = {}) {
 }
 
 /**
+ * Suma condiciones a un `where` de Prisma sin pisar las listas `AND` de ninguno de los
+ * dos (p. ej. el cursor y el filtro de "Esperando" usan `AND`). Modifica y devuelve `where`.
+ */
+export function mergeWhere(where, extra) {
+  const { AND: extraAnd, ...rest } = extra || {};
+  Object.assign(where, rest);
+  if (extraAnd?.length) where.AND = [...(where.AND || []), ...extraAnd];
+  return where;
+}
+
+/**
  * Une varias listas de mensajes (cada una del más nuevo al más viejo) y devuelve los
  * `limit` más nuevos en total.
  * @template {{ timestamp: Date, id: string }} T

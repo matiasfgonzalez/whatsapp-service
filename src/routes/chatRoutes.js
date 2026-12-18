@@ -20,7 +20,7 @@ import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
 import { avatarVersion } from '../services/avatarStore.js';
-import { afterCursor, encodeCursor, parseCursor } from '../lib/pagination.js';
+import { afterCursor, encodeCursor, mergeWhere, parseCursor } from '../lib/pagination.js';
 import { receiveFile, uploadedFile } from '../lib/upload.js';
 import {
   sendManagerError,
@@ -112,7 +112,8 @@ router.get('/', async (req, res) => {
     if (!parsed) {
       return res.status(400).json({ error: 'Cursor inválido', code: 'VALIDATION' });
     }
-    Object.assign(where, afterCursor(parsed, 'lastMessageAt', { ascending }));
+    // El cursor y el filtro de "Esperando" usan `AND`: hay que sumarlos, no pisar uno con otro
+    mergeWhere(where, afterCursor(parsed, 'lastMessageAt', { ascending }));
   }
 
   if (typeof search === 'string' && search.trim()) {
