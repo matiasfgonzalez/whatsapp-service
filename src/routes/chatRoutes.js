@@ -15,6 +15,7 @@ import {
   validTimeZone,
 } from '../services/chatExport.js';
 import { once } from 'events';
+import { countsFrom, responseTimes } from '../services/chatSummary.js';
 import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
@@ -238,6 +239,34 @@ router.get('/:chatId/shared', async (req, res) => {
     items: rows.map((m) => toSharedItem(m, kind)),
     hasMore: rows.length === limit,
     ...(counts && { counts }),
+  });
+});
+
+const SUMMARY_RECENT = 500;
+
+/**
+ * GET /chats/:chatId/summary — Para la ficha del contacto: mensajes de cada lado,
+ * desde cuándo conversan y la mediana del tiempo de respuesta de una persona en los
+ * últimos 500 mensajes (las respuestas automáticas no cuentan).
+ */
+router.get('/:chatId/summary', async (req, res) => {
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  const where = { chatId: chat.id, type: VISIBLE_TYPE };
+  const [groups, first, recent] = await Promise.all([
+    prisma.message.groupBy({ by: ['direction', 'source'], where, _count: { _all: true } }),
+    prisma.message.findFirst({ where, orderBy: [{ timestamp: 'asc' }, { id: 'asc' }], select: { timestamp: true } }),
+    prisma.message.findMany({
+      where,
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      take: SUMMARY_RECENT,
+      select: { direction: true, timestamp: true, source: true },
+    }),
+  ]);
+  res.json({
+    messages: countsFrom(groups),
+    firstMessageAt: first?.timestamp ?? null,
+    response: responseTimes(recent.reverse()),
   });
 });
 
