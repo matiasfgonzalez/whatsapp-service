@@ -79,3 +79,26 @@ export async function responseStats(db, { userId, businessId = null, since, igno
     samples: row?.samples ?? 0,
   };
 }
+
+/**
+ * Desde cuándo espera cada conversación: el primer mensaje del cliente después de la
+ * última respuesta de una persona (las automáticas y programadas no cuentan como
+ * respuesta). Una sola consulta para toda la página; usa el índice (chat_id, timestamp).
+ * @param {string[]} chatIds
+ * @returns {Promise<Map<string, Date>>} sólo las que tienen algo sin responder
+ */
+export async function waitingSince(db, chatIds, { ignoredTypes }) {
+  if (!chatIds.length) return new Map();
+  const rows = await db.$queryRaw`
+    SELECT c.id,
+      (SELECT MIN(m."timestamp") FROM messages m
+        WHERE m.chat_id = c.id AND m.direction = 'in' AND NOT (m.type = ANY(${ignoredTypes}))
+          AND m."timestamp" > COALESCE(
+            (SELECT MAX(o."timestamp") FROM messages o
+              WHERE o.chat_id = c.id AND o.direction = 'out'
+                AND COALESCE(o.source, '') NOT IN ('automation', 'schedule')),
+            '-infinity'::timestamp)) AS since
+    FROM chats c
+    WHERE c.id = ANY(${chatIds})`;
+  return new Map(rows.filter((r) => r.since).map((r) => [r.id, new Date(r.since)]));
+}

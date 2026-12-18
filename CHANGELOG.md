@@ -5,6 +5,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 ## [Sin publicar] — 2026-12-13
 
 ### Cambiado
+- `GET /chats`: cada conversación con no leídos trae `waitingSince`, el primer mensaje del cliente sin responder (las respuestas automáticas y programadas no cuentan como respuesta). Antes el panel contaba la espera desde el último mensaje: si el cliente escribió varias veces, parecía que esperaba menos. Es una consulta más por página (sólo si hay no leídos); usa el índice `(chat_id, timestamp)`.
 - `GET /chats?filter=snoozed` ordena las pospuestas por la hora en que vuelven, la más próxima primero, en vez de por el último mensaje. El cursor de la página siguiente sigue ese orden. `mergeWhere` junta dos rangos sobre un mismo campo en vez de reemplazar uno.
 - Dependencias menores al día: express 5.3.0, helmet 8.3.1, dotenv 17.4.2 (sin cambios mayores). 136 tests, chequeo de sintaxis, arranque aislado con cabeceras de seguridad y rutas probadas contra la base.
 - Prisma 5.22 → 7.10.1 con el driver `pg` (`@prisma/adapter-pg`). El servicio ya no carga un motor nativo: en Windows, `prisma generate` e `npm install` fallaban con el backend corriendo. Tiempos de respuesta iguales. La configuración de la CLI está en `prisma.config.js`; la URL de conexión ya no va en el esquema.

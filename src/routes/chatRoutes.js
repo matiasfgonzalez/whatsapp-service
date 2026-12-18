@@ -2,7 +2,7 @@ import express from 'express';
 import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
-import { markChatRead, markedUnreadData, messageKeyId, VISIBLE_TYPE } from '../services/messageStore.js';
+import { IGNORED_TYPES, markChatRead, markedUnreadData, messageKeyId, VISIBLE_TYPE } from '../services/messageStore.js';
 import { REACTION_SELECT, withReactions } from '../services/reactions.js';
 import { SHARED_KINDS, sharedWhere, toSharedItem } from '../services/sharedFiles.js';
 import { MAX_PINNED, chatPatchData, snoozedWhere, takesPinSlot, waitingWhere } from '../services/chatPins.js';
@@ -15,7 +15,7 @@ import {
   validTimeZone,
 } from '../services/chatExport.js';
 import { once } from 'events';
-import { countsFrom, responseTimes } from '../services/chatSummary.js';
+import { countsFrom, responseTimes, waitingSince } from '../services/chatSummary.js';
 import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
@@ -88,7 +88,8 @@ async function loadOwnedChat(req, res, { detail = false } = {}) {
  * las páginas siguientes nunca las repiten.
  * Query: businessId?, search?, filter=all|unread|snoozed|archived, tag? (id de etiqueta),
  *        (unread = "Esperando": sin leer y no pospuestas; snoozed = pospuestas vigentes,
- *        ordenadas por la hora en que vuelven, la más próxima primero)
+ *        ordenadas por la hora en que vuelven, la más próxima primero).
+ *        Cada chat trae `waitingSince`: el primer mensaje del cliente sin responder (null si no hay)
  *        order=newest|oldest (oldest: las que esperan hace más tiempo primero),
  *        limit (1-100), cursor (`nextCursor` de la página anterior)
  */
@@ -152,9 +153,17 @@ router.get('/', async (req, res) => {
   // Fotos de perfil que faltan o vencieron: se piden en segundo plano y llegan por SSE
   whatsappManager.queueAvatars([...pinned, ...chats]);
 
+  // Desde cuándo esperan las que tienen algo sin leer (el primer mensaje sin responder)
+  const page = [...pinned, ...chats];
+  const since = await waitingSince(
+    prisma,
+    page.filter((c) => c.unreadCount > 0).map((c) => c.id),
+    { ignoredTypes: [...IGNORED_TYPES] },
+  );
+
   const last = chats.at(-1);
   res.json({
-    chats: [...pinned, ...chats].map(serializeChat),
+    chats: page.map((c) => ({ ...serializeChat(c), waitingSince: since.get(c.id) ?? null })),
     nextCursor:
       chats.length === limit && last?.[sortField] ? encodeCursor(last[sortField], last.id) : null,
   });
