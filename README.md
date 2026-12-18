@@ -622,7 +622,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `GET`    | `/contacts/:businessId`       | Contactos (`?search=&limit=`, `limit=0` = todos) |
 | `POST`   | `/send`                       | `{ businessId, to, message }` — valida que el número tenga WhatsApp |
 | `POST`   | `/send-message`               | `{ to, message }` — usa la primera sesión conectada |
-| `POST`   | `/send-media`                 | Archivo a un número (multipart): `businessId`, `to`, `file`, `caption?`. Máx. `MEDIA_UPLOAD_MAX_MB`. Ej.: `curl -H "x-api-key: …" -F businessId=mi-negocio -F to=5491112345678 -F file=@factura.pdf -F caption="Tu factura" …/api/v1/whatsapp/send-media` |
+| `POST`   | `/send-media`                 | Archivo a un número (multipart): `businessId`, `to`, `file`, `caption?`, `voice?` (`true`: nota de voz; audio Opus en WebM u Ogg, sin `caption`). Máx. `MEDIA_UPLOAD_MAX_MB`. Ej.: `curl -H "x-api-key: …" -F businessId=mi-negocio -F to=5491112345678 -F file=@factura.pdf -F caption="Tu factura" …/api/v1/whatsapp/send-media` |
 | `POST`   | `/sync/:businessId`           | Importa chats y mensajes recientes desde el teléfono |
 | `POST`   | `/restart`                    | Reinicia el navegador conservando la vinculación |
 | `POST`   | `/logout`                     | Desvincula el dispositivo (requiere QR nuevo) |
@@ -638,7 +638,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|archived&tag=<tagId>&cursor=`. Cada chat trae `tags: [{ id, name, color }]` |
 | `GET`   | `/:chatId`            | Detalle (incluye `tags` y `notesCount`) |
 | `GET`   | `/:chatId/messages`   | Mensajes `?before=<ISO>&beforeId=&limit=` (orden cronológico) |
-| `POST`  | `/:chatId/attachments` | Enviar archivo (multipart): `file`, `caption?`, `replyTo?`. Máx. `MEDIA_UPLOAD_MAX_MB` |
+| `POST`  | `/:chatId/attachments` | Enviar archivo (multipart): `file`, `caption?`, `replyTo?`, `voice?` (`true`: nota de voz; audio Opus en WebM u Ogg, sin `caption`). Máx. `MEDIA_UPLOAD_MAX_MB` |
 | `POST`  | `/:chatId/messages`   | Responder `{ body, replyTo?, quotedMessageId? }`. `replyTo` = id interno de un mensaje del chat a citar; `quotedMessageId` = id de WhatsApp. Los mensajes traen `quotedKey`, `quotedBody`, `quotedAuthor`, `quotedFromMe` |
 | `POST`  | `/:chatId/read`       | Marca leído (DB + tildes azules en WhatsApp) |
 | `POST`  | `/:chatId/sync`       | Importa historial de esa conversación |

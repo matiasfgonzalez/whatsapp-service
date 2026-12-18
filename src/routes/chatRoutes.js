@@ -279,11 +279,17 @@ const sendSchema = z.object({
 const attachmentSchema = z.object({
   caption: z.string().trim().max(1024, 'El texto no puede superar 1024 caracteres').optional(),
   replyTo: z.string().uuid('replyTo inválido').optional(),
-});
+  // Nota de voz: el audio va con micrófono y onda (sin texto). Opus en WebM u Ogg.
+  voice: z
+    .enum(['true', 'false', '1', '0'], 'voice debe ser true o false')
+    .optional()
+    .transform((v) => v === 'true' || v === '1'),
+}).refine((d) => !(d.voice && d.caption), { message: 'Las notas de voz no llevan texto', path: ['caption'] });
 
 /**
  * POST /chats/:chatId/attachments — Enviar un archivo (multipart/form-data)
- * Campos: file (obligatorio), caption?, replyTo? (id interno de un mensaje del chat)
+ * Campos: file (obligatorio), caption?, replyTo? (id interno de un mensaje del chat),
+ * voice? ("true": nota de voz; el archivo tiene que ser Opus en WebM u Ogg)
  */
 router.post('/:chatId/attachments', receiveFile, async (req, res) => {
   const chat = await loadOwnedChat(req, res);
@@ -315,10 +321,11 @@ router.post('/:chatId/attachments', receiveFile, async (req, res) => {
       caption: parsed.data.caption || undefined,
       source: requestSource(req),
       quotedMessageId,
+      voice: parsed.data.voice,
     });
     await audit(req, 'message.send', chat.business.businessId, {
       to: chat.phone || chat.waChatId,
-      attachment: file.filename,
+      attachment: parsed.data.voice ? 'nota de voz' : file.filename,
       size: file.buffer.length,
     });
     res.status(201).json({ success: true, data });

@@ -150,27 +150,33 @@ const sendMediaSchema = z.object({
   businessId: z.string().trim().regex(BUSINESS_ID_REGEX, 'businessId inválido'),
   to: z.string().trim().min(1, 'Campo "to" es obligatorio'),
   caption: z.string().trim().max(1024, 'El texto no puede superar 1024 caracteres').optional(),
-});
+  // Nota de voz: el audio va con micrófono y onda (sin texto). Opus en WebM u Ogg.
+  voice: z
+    .enum(['true', 'false', '1', '0'], 'voice debe ser true o false')
+    .optional()
+    .transform((v) => v === 'true' || v === '1'),
+}).refine((d) => !(d.voice && d.caption), { message: 'Las notas de voz no llevan texto', path: ['caption'] });
 
 /**
  * POST /send-media — Enviar un archivo a un número (multipart/form-data)
- * Campos: businessId, to, file, caption?
+ * Campos: businessId, to, file, caption?, voice? ("true": nota de voz, Opus en WebM u Ogg)
  */
 router.post('/send-media', receiveFile, ownsBody, async (req, res) => {
   const parsed = sendMediaSchema.safeParse(req.body || {});
   if (!parsed.success) return sendValidationError(res, parsed.error);
   const file = uploadedFile(req);
   if (!file) return res.status(400).json({ error: 'Falta el archivo', code: 'VALIDATION' });
-  const { businessId, to, caption } = parsed.data;
+  const { businessId, to, caption, voice } = parsed.data;
 
   try {
     const data = await whatsappManager.sendMedia(businessId, to, file, {
       caption: caption || undefined,
       source: requestSource(req),
+      voice,
     });
     await audit(req, 'message.send', businessId, {
       to,
-      attachment: file.filename,
+      attachment: voice ? 'nota de voz' : file.filename,
       size: file.buffer.length,
     });
     res.status(201).json({ success: true, data });

@@ -35,6 +35,7 @@ import {
   sendModeFor,
 } from '../services/mediaStore.js';
 import { LineAuth, paintedQr, qrGate } from './webLogin.js';
+import { toVoiceNote } from '../lib/voiceNote.js';
 import { importHistory, markReadFromPhone, normalizeUnread } from '../services/historyImport.js';
 
 const { Client, MessageMedia } = pkg;
@@ -643,19 +644,23 @@ class WhatsAppManager {
    * @param {{ buffer: Buffer, mimetype: string, filename: string }} file
    * @param {{ caption?: string, source?: string, quotedMessageId?: string }} [opts]
    */
-  async sendMedia(businessId, to, file, { caption, source = 'api', quotedMessageId } = {}) {
+  async sendMedia(businessId, to, file, { caption, source = 'api', quotedMessageId, voice = false } = {}) {
+    // Primero el formato: un audio inválido es un error del pedido, esté o no la línea
+    if (voice) file = toVoiceNote(file);
     const client = this._requireClient(businessId);
     const chatId = await this.resolveChatId(businessId, to);
     if (caption && hasTemplateVars(caption)) caption = await this._renderForChat(businessId, chatId, caption);
 
-    const { asDocument } = sendModeFor(file.mimetype);
+    const { asDocument } = voice ? { asDocument: false } : sendModeFor(file.mimetype);
     const media = new MessageMedia(file.mimetype, file.buffer.toString('base64'), file.filename);
     // Los documentos no admiten caption en todas las versiones: se manda igual (WhatsApp lo muestra)
     return this._enqueue(businessId, async () => {
       try {
         const result = await client.sendMessage(chatId, media, {
-          ...(caption && { caption }),
+          ...(caption && !voice && { caption }),
           ...(asDocument && { sendMediaAsDocument: true }),
+          // Nota de voz (micrófono y onda), no un archivo de audio
+          ...(voice && { sendAudioAsVoice: true }),
           ...(quotedMessageId && { quotedMessageId }),
         });
         const saved = await saveWaMessage(businessId, result, this._saveOpts(businessId, { source }));
@@ -682,8 +687,10 @@ class WhatsAppManager {
           timestamp: result.timestamp,
         };
       } catch (err) {
-        const label = caption ? `${file.filename}: ${caption}` : file.filename;
-        await recordFailedOutgoing(businessId, chatId, `[Adjunto] ${label}`, source, err.message).catch(
+        const label = voice
+          ? '[Nota de voz]'
+          : `[Adjunto] ${caption ? `${file.filename}: ${caption}` : file.filename}`;
+        await recordFailedOutgoing(businessId, chatId, label, source, err.message).catch(
           () => {},
         );
         throw err;
