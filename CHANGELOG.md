@@ -62,6 +62,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
 
 ### Agregado
+- `GET /stats` y la lista de números devuelven `snoozedChats` (pospuestas vigentes, sin archivadas).
 - Al vencer una posposición, un barrido cada 30 s (`src/services/snoozeSweep.js`, con las tareas en segundo plano) borra la marca y publica `chat.snooze_ended` por el stream en vivo, para que el panel avise y la vuelva a mostrar al momento. Índice en `chats.snoozed_until` (migración `20261219050000_chat_snoozed_index`). No va a los webhooks.
 - Posponer conversaciones: `PATCH /chats/:id { snoozedUntil }` (ISO futura, máx. 30 días; `null` quita). Queda como no leída pero fuera de "Esperando" (`filter=unread`, contador de `/stats` y de cada número) hasta esa hora; `filter=snoozed` lista las vigentes. Vuelve antes si escribe el cliente; abrirla, responder, leerla en el teléfono o archivarla la quita. Columna `chats.snoozed_until` (migración `20261219040000_chat_snoozed_until`).
 - `POST /chats/:chatId/unread`: marcar como no leída desde el panel, sólo en la base (no se avisa a WhatsApp). Deja al menos 1 sin leer y conserva los que había; columna `chats.marked_unread` (migración `20261219030000_chat_marked_unread`) para que la conciliación al reconectar no la vuelva a leída. Se limpia al abrirla, al responder una persona o si se lee en el teléfono.

@@ -2,7 +2,7 @@ import express from 'express';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
 import { responseStats } from '../services/chatSummary.js';
-import { waitingWhere } from '../services/chatPins.js';
+import { snoozedWhere, waitingWhere } from '../services/chatPins.js';
 import { IGNORED_TYPES } from '../services/messageStore.js';
 
 const router = express.Router();
@@ -31,9 +31,10 @@ router.get('/', async (req, res) => {
   const since = new Date(Date.now() - (DAYS + 1) * 86_400_000);
 
   // Todas filtran por dueño en la misma consulta: salen juntas, sin esperar la lista de números
-  const [businesses, unreadChats, activeRules, pendingScheduled, daily] = await Promise.all([
+  const [businesses, unreadChats, snoozedChats, activeRules, pendingScheduled, daily] = await Promise.all([
     prisma.business.findMany({ where: business, select: { businessId: true } }),
     prisma.chat.count({ where: { business, archived: false, ...waitingWhere() } }),
+    prisma.chat.count({ where: { business, archived: false, ...snoozedWhere() } }),
     prisma.autoReplyRule.count({ where: { business, active: true } }),
     prisma.scheduledMessage.count({ where: { business, status: 'pending' } }),
     prisma.$queryRaw`
@@ -64,6 +65,7 @@ router.get('/', async (req, res) => {
     },
     today: { received: today.in, sent: today.out, automated: today.automated },
     unreadChats,
+    snoozedChats,
     activeRules,
     pendingScheduled,
     daily: series,

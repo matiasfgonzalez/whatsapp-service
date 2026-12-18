@@ -10,7 +10,7 @@ import {
   invalidateUserLines,
 } from '../lib/businessOwnership.js';
 import { invalidateBusinessCache } from '../services/messageStore.js';
-import { waitingWhere } from '../services/chatPins.js';
+import { snoozedWhere, waitingWhere } from '../services/chatPins.js';
 import {
   BUSINESS_ID_REGEX,
   validateBusinessId,
@@ -334,7 +334,7 @@ router.get('/businesses', async (req, res) => {
     const ids = businesses.map((b) => b.id);
 
     // Conteos por sesión en una sola query cada uno
-    const [chatCounts, unread] = await Promise.all([
+    const [chatCounts, unread, snoozed] = await Promise.all([
       prisma.chat.groupBy({
         by: ['businessId'],
         where: { businessId: { in: ids } },
@@ -343,6 +343,11 @@ router.get('/businesses', async (req, res) => {
       prisma.chat.groupBy({
         by: ['businessId'],
         where: { businessId: { in: ids }, archived: false, ...waitingWhere() },
+        _count: { _all: true },
+      }),
+      prisma.chat.groupBy({
+        by: ['businessId'],
+        where: { businessId: { in: ids }, archived: false, ...snoozedWhere() },
         _count: { _all: true },
       }),
     ]);
@@ -363,6 +368,7 @@ router.get('/businesses', async (req, res) => {
         error: whatsappManager.getSessionError(b.businessId),
         chats: countOf(chatCounts, b.id),
         unreadChats: countOf(unread, b.id),
+        snoozedChats: countOf(snoozed, b.id),
       };
     });
 
