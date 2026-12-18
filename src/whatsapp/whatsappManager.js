@@ -53,6 +53,8 @@ const QR_MAX_RETRIES = Number(process.env.QR_MAX_RETRIES || 6);
 // Cuánto se espera a que abra el navegador y cargue WhatsApp Web. La librería trae 30 s,
 // que no alcanzan en el primer arranque con un disco lento o un servidor chico.
 const START_TIMEOUT_MS = Number(process.env.START_TIMEOUT_MS || 120_000);
+// Consulta del estado de entrega después de enviar (ver _settleLater)
+const ACK_SETTLE_MS = Number(process.env.ACK_SETTLE_MS ?? 15_000);
 // Al restaurar una línea vinculada, cuánto retener el QR que pide la librería antes de
 // que WhatsApp Web lea la sesión guardada (ver qrGate)
 const RESTORE_QR_HOLD_MS = Number(process.env.RESTORE_QR_HOLD_MS ?? 20_000);
@@ -618,6 +620,7 @@ class WhatsAppManager {
           ...(quotedMessageId && { quotedMessageId }),
         });
         const saved = await saveWaMessage(businessId, result, this._saveOpts(businessId, { source }));
+        this._settleLater(businessId, client, result);
         return {
           id: result.id?.id,
           waMessageId: result.id?._serialized,
@@ -664,6 +667,7 @@ class WhatsAppManager {
           ...(quotedMessageId && { quotedMessageId }),
         });
         const saved = await saveWaMessage(businessId, result, this._saveOpts(businessId, { source }));
+        this._settleLater(businessId, client, result);
         let message = saved?.message || null;
         if (message) {
           message = await storeMediaBuffer(message, file.buffer, file.mimetype, file.filename).catch(
@@ -850,6 +854,27 @@ class WhatsAppManager {
    * chat o de toda la línea) por si se perdió un evento `message_ack`. Lee del
    * almacenamiento local de WhatsApp Web: no genera tráfico hacia WhatsApp.
    */
+  /**
+   * Red de seguridad para los acks: un rato después de enviar, se pregunta a WhatsApp el
+   * estado del mensaje. En un grupo donde sólo está la línea (o un chat que no contesta)
+   * nada más dispara la conciliación, y un evento perdido lo dejaba "pendiente" para siempre.
+   */
+  _settleLater(businessId, client, result, delayMs = ACK_SETTLE_MS) {
+    const waMessageId = result?.id?._serialized;
+    if (!waMessageId || !delayMs) return;
+    setTimeout(async () => {
+      if (this.clients.get(businessId) !== client || !this.isConnected(businessId)) return;
+      try {
+        const waMsg = await client.getMessageById(waMessageId);
+        if (typeof waMsg?.ack === 'number' && waMsg.ack > 0) {
+          await setOutgoingStatus(businessId, waMessageId, ackToStatus(waMsg.ack));
+        }
+      } catch {
+        /* línea cerrándose: lo arregla la conciliación al conectar */
+      }
+    }, delayMs).unref?.();
+  }
+
   async _reconcileAcks(businessId, client, chatId) {
     const key = `${businessId}|${chatId || '*'}`;
     const last = this.ackChecks.get(key) || 0;

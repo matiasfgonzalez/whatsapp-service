@@ -512,7 +512,7 @@ async function persistWaMessage(businessId, msg, { source, resolveChatId }) {
     await pauseBotFor(chat, business.humanTakeoverMinutes);
   }
 
-  const message = await upsertMessage(
+  let message = await upsertMessage(
     {
       businessId_waMessageId: {
         businessId: business.id,
@@ -536,6 +536,19 @@ async function persistWaMessage(businessId, msg, { source, resolveChatId }) {
     // Si ya existía, solo completar el origen cuando nos lo indican
     source ? { source } : {},
   );
+
+  // Un ack que llegó mientras se grababa la fila no encontró dónde aplicarse y quedó en
+  // espera, pero el estado inicial ya se había calculado: se aplica ahora
+  if (!existing && !incoming) {
+    const late = takeEarlyAck(businessId, waMessageId);
+    if (late && statusesBelow(late).includes(message.status)) {
+      const r = await prisma.message.updateMany({
+        where: { id: message.id, status: { in: statusesBelow(late) } },
+        data: { status: late },
+      });
+      if (r.count) message = { ...message, status: late };
+    }
+  }
 
   if (!existing) {
     bus.publish('message.new', businessId, {
