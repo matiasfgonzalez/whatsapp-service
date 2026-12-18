@@ -43,6 +43,7 @@ import {
   replaceReactions,
   storedMessageIds,
 } from '../services/reactions.js';
+import { applyEdit, applyRevoke, editTime } from '../services/messageChanges.js';
 import { importHistory, markReadFromPhone, normalizeUnread } from '../services/historyImport.js';
 
 const { Client, MessageMedia } = pkg;
@@ -362,6 +363,23 @@ class WhatsAppManager {
       updateAck(businessId, msg, ack).catch(() => {});
     });
 
+    // Editado en el teléfono del contacto o en el nuestro. El evento también salta por otros
+    // cambios del texto: sólo cuenta si WhatsApp lo marca como edición
+    client.on('message_edit', (msg, newBody) => {
+      const data = msg?._data || {};
+      if (!(msg?.latestEditMsgKey || data.latestEditMsgKey)) return;
+      const at = editTime(msg.latestEditSenderTimestampMs ?? data.latestEditSenderTimestampMs);
+      applyEdit(businessId, serializeId(msg.id), newBody, at).catch((err) =>
+        console.warn(`⚠️  Edición no guardada (${businessId}): ${err.message}`),
+      );
+    });
+
+    client.on('message_revoke_everyone', (msg) => {
+      applyRevoke(businessId, serializeId(msg?.id)).catch((err) =>
+        console.warn(`⚠️  Eliminación no guardada (${businessId}): ${err.message}`),
+      );
+    });
+
     client.on('message_reaction', (reaction) => {
       this._onReaction(businessId, client, reaction).catch((err) =>
         console.warn(`⚠️  Reacción no guardada (${businessId}): ${err.message}`),
@@ -399,6 +417,7 @@ class WhatsAppManager {
       if (!known.size) await this.syncRecentChats(businessId);
       else await this._catchUp(businessId, client, known);
       if (active()) await this._syncReactions(businessId, client);
+      if (active()) await this._syncMessageChanges(businessId, client);
       if (active()) await this._backfillMedia(businessId, client);
     } catch (err) {
       console.warn(`⚠️  Sincronización al conectar ${businessId}: ${err.message}`);
@@ -787,7 +806,9 @@ class WhatsAppManager {
       messages,
       { ...this._saveOpts(businessId), unread },
     );
-    void this._syncReactions(businessId, client).then(() => this._backfillMedia(businessId, client));
+    void this._syncReactions(businessId, client)
+      .then(() => this._syncMessageChanges(businessId, client))
+      .then(() => this._backfillMedia(businessId, client));
     return { imported, fetched: messages.length };
   }
 
@@ -993,6 +1014,40 @@ class WhatsAppManager {
       if (changed) console.log(`😀 ${businessId}: reacciones actualizadas en ${changed} mensaje(s)`);
     } catch (err) {
       console.warn(`⚠️  Reacciones de ${businessId}: ${err.message}`);
+    }
+  }
+
+  /**
+   * Ediciones y eliminaciones que pasaron con el servicio apagado, entre los mensajes que
+   * WhatsApp Web tiene cargados (almacenamiento local, sin tráfico).
+   */
+  async _syncMessageChanges(businessId, client) {
+    try {
+      const changed = await client.pupPage.evaluate(() => {
+        const C = window.require('WAWebCollections');
+        return C.Msg.getModelsArray()
+          .filter((m) => m.type === 'revoked' || m.latestEditMsgKey)
+          .map((m) => ({
+            id: m.id?._serialized ?? m.id?.$1 ?? null,
+            revoked: m.type === 'revoked',
+            body: m.directPath ? m.caption || '' : m.body || '',
+            editedAt: m.latestEditSenderTimestampMs ?? null,
+          }))
+          .filter((m) => m.id);
+      });
+      const saved = await storedMessageIds(businessId, changed.map((c) => c.id));
+      let edits = 0;
+      let revokes = 0;
+      for (const c of changed.filter((x) => saved.has(x.id))) {
+        if (this.clients.get(businessId) !== client) return;
+        if (c.revoked) revokes += (await applyRevoke(businessId, c.id)) ? 1 : 0;
+        else edits += (await applyEdit(businessId, c.id, c.body, editTime(c.editedAt))) ? 1 : 0;
+      }
+      if (edits || revokes) {
+        console.log(`✏️  ${businessId}: ${edits} mensaje(s) editado(s) y ${revokes} eliminado(s) mientras estaba apagado`);
+      }
+    } catch (err) {
+      console.warn(`⚠️  Ediciones de ${businessId}: ${err.message}`);
     }
   }
 

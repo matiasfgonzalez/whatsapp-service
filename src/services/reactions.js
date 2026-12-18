@@ -1,7 +1,7 @@
 import prisma from '../lib/prisma.js';
 import bus from '../lib/events.js';
 import { createKeyedQueue } from '../lib/keyedQueue.js';
-import { messageKeyId, resolveBusiness, serializeId } from './messageStore.js';
+import { findByWaId, messageKeyId, publicMessage, resolveBusiness, serializeId } from './messageStore.js';
 
 /**
  * Reacciones con emoji a los mensajes (👍 ❤️ 😂 …). Se guardan las de todos: las del
@@ -73,29 +73,17 @@ export const publicReaction = (r) => ({
   timestamp: r.timestamp,
 });
 
-/** Agrega `reactions` (forma pública) a un mensaje leído con `include: { reactions }` */
+/**
+ * Forma pública de un mensaje leído con `include: { reactions }`: reacciones sin ids
+ * internos y, si se eliminó para todos, sin su contenido.
+ */
 export const withReactions = (m) =>
-  m && { ...m, reactions: (m.reactions ?? []).map(publicReaction) };
+  m && publicMessage({ ...m, reactions: (m.reactions ?? []).map(publicReaction) });
 
-async function findParent(businessId, parentId) {
-  const business = await resolveBusiness(businessId);
-  if (!business) return null;
-  const exact = await prisma.message.findUnique({
-    where: { businessId_waMessageId: { businessId: business.id, waMessageId: parentId } },
-    select: { id: true, chatId: true },
-  });
-  if (exact) return { business, message: exact };
-  // El mismo mensaje puede estar guardado con el chat "@c.us" y llegar con "@lid"
-  const keyId = messageKeyId(parentId);
-  if (!keyId || keyId.length < 8) return null;
-  const sibling = await prisma.message.findFirst({
-    where: { businessId: business.id, waMessageId: { contains: `_${keyId}` } },
-    select: { id: true, chatId: true },
-  });
-  return sibling ? { business, message: sibling } : null;
-}
+const findParent = (businessId, parentId) => findByWaId(businessId, parentId);
 
-async function publishUpdated(businessId, business, message) {
+/** Avisa en vivo que un mensaje cambió (con sus reacciones, en forma pública) */
+export async function publishUpdated(businessId, business, message) {
   const fresh = await prisma.message.findUnique({
     where: { id: message.id },
     include: { reactions: REACTION_SELECT },

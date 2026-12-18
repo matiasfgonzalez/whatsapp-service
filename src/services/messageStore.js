@@ -86,7 +86,10 @@ const formatDuration = (secs) =>
 /**
  * Texto corto para la lista de chats: "Foto: caption", "Nota de voz 0:12", etc.
  */
+export const REVOKED_PREVIEW = 'Se eliminó este mensaje';
+
 export const previewOf = (body, type, { duration, filename } = {}) => {
+  if (type === 'revoked') return REVOKED_PREVIEW;
   const label = MEDIA_LABEL[type];
   let text = body?.trim() || '';
   if (type === 'vcard' || type === 'multi_vcard') {
@@ -382,6 +385,50 @@ export async function describeAuthor(msg, waChatId, resolveChatId) {
 export const messageKeyId = (waMessageId) => waMessageId?.split('_')[2] || null;
 
 /**
+ * Un mensaje guardado, por su id de WhatsApp. Si no está con ese id, lo busca con el otro
+ * formato del chat (@lid / @c.us), que comparte la parte final.
+ * Devuelve { business, message } o null.
+ */
+export async function findByWaId(businessId, waMessageId, select = { id: true, chatId: true }) {
+  const business = await resolveBusiness(businessId);
+  if (!business || !waMessageId) return null;
+  const exact = await prisma.message.findUnique({
+    where: { businessId_waMessageId: { businessId: business.id, waMessageId } },
+    select,
+  });
+  if (exact) return { business, message: exact };
+  const keyId = messageKeyId(waMessageId);
+  if (!keyId || keyId.length < 8) return null;
+  const sibling = await prisma.message.findFirst({
+    where: { businessId: business.id, waMessageId: { contains: `_${keyId}` } },
+    select,
+  });
+  return sibling ? { business, message: sibling } : null;
+}
+
+/** Contenido que se deja de mostrar cuando un mensaje se elimina para todos */
+const REVOKED_BLANK = {
+  body: '',
+  hasMedia: false,
+  mediaMime: null,
+  mediaName: null,
+  mediaSize: null,
+  mediaDuration: null,
+  mediaFile: null,
+  latitude: null,
+  longitude: null,
+  quotedKey: null,
+  quotedBody: null,
+  quotedType: null,
+  quotedAuthor: null,
+  quotedFromMe: null,
+  reactions: [],
+};
+
+/** Lo que la API muestra de un mensaje: si se eliminó para todos, sin su contenido */
+export const publicMessage = (m) => (m?.revokedAt ? { ...m, ...REVOKED_BLANK } : m);
+
+/**
  * Busca el mismo mensaje guardado con otro "remote" (@lid vs @c.us) en un chat.
  */
 async function findSibling(chatId, waMessageId, direction) {
@@ -527,6 +574,8 @@ async function persistWaMessage(businessId, msg, { source, resolveChatId }) {
       ...content,
       type: msg.type || 'chat',
       hasMedia: !!msg.hasMedia,
+      // Ya estaba eliminado para todos cuando se importó
+      ...(msg.type === 'revoked' && { revokedAt: timestamp }),
       status: incoming ? 'received' : outgoingStatus(businessId, waMessageId, msg.ack, !existing),
       source: incoming ? null : source || 'phone',
       ...authorInfo,

@@ -213,6 +213,9 @@ router.get('/:chatId/messages/:messageId/media', async (req, res) => {
   if (!message?.hasMedia) {
     return res.status(404).json({ error: 'Este mensaje no tiene adjuntos', code: 'NO_MEDIA' });
   }
+  if (message.revokedAt) {
+    return res.status(404).json({ error: 'Este mensaje se eliminó para todos', code: 'MESSAGE_REVOKED' });
+  }
 
   try {
     message = await whatsappManager.ensureMedia(chat.business.businessId, message);

@@ -2,7 +2,7 @@ import express from 'express';
 import prisma from '../lib/prisma.js';
 import { getUserLines } from '../lib/businessOwnership.js';
 import { afterCursor, encodeCursor, mergeNewest, parseCursor } from '../lib/pagination.js';
-import { VISIBLE_TYPE } from '../services/messageStore.js';
+import { publicMessage, VISIBLE_TYPE } from '../services/messageStore.js';
 
 const router = express.Router();
 
@@ -52,7 +52,8 @@ router.get('/', async (req, res) => {
       ...(DIRECTIONS.has(direction) && { direction }),
       ...(sources.length && { source: { in: sources } }),
       ...(typeof chatId === 'string' && chatId && { chatId }),
-      ...(search && { body: { contains: search, mode: 'insensitive' } }),
+      // Lo eliminado para todos no aparece al buscar
+      ...(search && { body: { contains: search, mode: 'insensitive' }, revokedAt: null }),
       ...afterCursor(parseCursor(before), 'timestamp'),
     },
     orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
@@ -73,7 +74,7 @@ router.get('/', async (req, res) => {
   res.json({
     messages: messages.map((m) => {
       const line = lineById.get(m.businessId);
-      return { ...m, businessId: line.businessId, businessName: line.name };
+      return { ...publicMessage(m), businessId: line.businessId, businessName: line.name };
     }),
     nextCursor: messages.length === limit && last ? encodeCursor(last.timestamp, last.id) : null,
   });
