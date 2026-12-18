@@ -2,7 +2,7 @@ import express from 'express';
 import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
-import { markChatRead, messageKeyId } from '../services/messageStore.js';
+import { markChatRead, messageKeyId, VISIBLE_TYPE } from '../services/messageStore.js';
 import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
@@ -163,7 +163,7 @@ router.get('/:chatId/messages', async (req, res) => {
   const [chat, rows] = await Promise.all([
     loadOwnedChat(req, res),
     prisma.message.findMany({
-      where: { chatId: req.params.chatId, ...cursor },
+      where: { chatId: req.params.chatId, type: VISIBLE_TYPE, ...cursor },
       orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
       take: limit,
     }),

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { avoidNewLoginPage, paintedQr } from '../src/whatsapp/webLogin.js';
+import { avoidNewLoginPage, paintedQr, qrGate } from '../src/whatsapp/webLogin.js';
 
 /** Página falsa: `route(cookies)` decide dónde cae cada visita. */
 function fakePage(route, cookies = []) {
@@ -63,4 +63,34 @@ test('paintedQr: usa el código pintado cuando es el de este ciclo', async () =>
 test('paintedQr: sin código pintado, queda el de la librería', async () => {
   const page = { evaluate: async () => { throw new Error('navegando'); } };
   assert.equal(await paintedQr(page, '2@x,a', { timeoutMs: 3, stepMs: 1 }), '2@x,a');
+});
+
+test('qrGate sin retención deja pasar cada QR al instante', async () => {
+  const gate = qrGate({ holdMs: 0, wait: () => assert.fail('no debe esperar') });
+  assert.equal(await gate(), true);
+  assert.equal(await gate(), true);
+});
+
+test('qrGate retiene desde el primer QR y sólo deja pasar el más nuevo', async () => {
+  let t = 1000;
+  const waits = [];
+  let release;
+  const gate = qrGate({
+    holdMs: 20_000,
+    now: () => t,
+    wait: (ms) => { waits.push(ms); return new Promise((r) => { release = r; }); },
+  });
+  const first = gate();
+  t = 6000;
+  const firstRelease = release;
+  const second = gate();
+  t = 21_000;
+  firstRelease();
+  release();
+  assert.deepEqual(waits, [20_000, 15_000]);
+  assert.equal(await first, false);
+  assert.equal(await second, true);
+  // Pasada la retención, los siguientes no esperan
+  assert.equal(await gate(), true);
+  assert.equal(waits.length, 2);
 });

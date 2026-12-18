@@ -2,6 +2,7 @@ import express from 'express';
 import prisma from '../lib/prisma.js';
 import { getUserLines } from '../lib/businessOwnership.js';
 import { afterCursor, encodeCursor, mergeNewest, parseCursor } from '../lib/pagination.js';
+import { VISIBLE_TYPE } from '../services/messageStore.js';
 
 const router = express.Router();
 
@@ -47,6 +48,7 @@ router.get('/', async (req, res) => {
   const newest = (businessFilter) => prisma.message.findMany({
     where: {
       businessId: businessFilter,
+      type: VISIBLE_TYPE,
       ...(DIRECTIONS.has(direction) && { direction }),
       ...(sources.length && { source: { in: sources } }),
       ...(typeof chatId === 'string' && chatId && { chatId }),

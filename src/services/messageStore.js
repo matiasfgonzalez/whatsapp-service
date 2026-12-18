@@ -18,6 +18,9 @@ const IGNORED_TYPES = new Set([
   'album',
 ]);
 
+/** Filtro para listados: deja afuera filas de esos tipos guardadas antes de ignorarlos. */
+export const VISIBLE_TYPE = { notIn: [...IGNORED_TYPES] };
+
 /** ¿Es un mensaje de una conversación, y no un aviso del sistema o un estado? */
 export const isStorable = (msg) => !IGNORED_TYPES.has(msg.type) && !msg.isStatus;
 

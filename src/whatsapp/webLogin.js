@@ -62,6 +62,25 @@ export async function paintedQr(page, qr, { timeoutMs = 4000, stepMs = 200 } = {
   return qr;
 }
 
+/**
+ * Al restaurar una línea ya vinculada, WhatsApp Web informa "sin vincular" unos
+ * segundos antes de leer la sesión guardada, y la librería pide un QR que no hace
+ * falta escanear. El portón retiene los QR hasta `holdMs` desde el primero y sólo
+ * deja pasar el más nuevo. Con `holdMs` 0 no retiene nada.
+ * @returns {() => Promise<boolean>} resuelve si este QR sigue siendo el último
+ */
+export function qrGate({ holdMs, now = Date.now, wait = sleep }) {
+  let seq = 0;
+  let until = 0;
+  return async () => {
+    const mine = ++seq;
+    if (holdMs > 0 && !until) until = now() + holdMs;
+    const left = until - now();
+    if (left > 0) await wait(left);
+    return mine === seq;
+  };
+}
+
 /** LocalAuth que deja el navegador en condiciones antes de que la librería abra WhatsApp. */
 export class LineAuth extends LocalAuth {
   async beforeBrowserInitialized() {

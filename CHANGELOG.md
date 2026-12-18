@@ -30,6 +30,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- Al restaurar una línea ya vinculada, el panel mostraba unos segundos un QR que no hacía falta escanear: WhatsApp Web dice "sin vincular" antes de leer la sesión guardada. Si la línea tiene perfil guardado, el QR se retiene `RESTORE_QR_HOLD_MS` (20 s por defecto; 0 lo apaga) y solo se muestra el más nuevo. Una línea nueva lo ve al instante.
+- Las filas de tipo `album` (encabezado de un grupo de fotos) guardadas antes de ignorarlas salían como burbujas vacías. Los listados de mensajes dejan afuera los tipos de sistema.
 - Importar historial trataba los mensajes viejos como recién llegados: inflaba los no leídos, podía mostrar como último un mensaje anterior, desarchivaba y avisaba a los webhooks. Ahora los no leídos son los de WhatsApp y nada de eso ocurre (`src/services/historyImport.js`).
 - Al conectar una línea se traen los mensajes que entraron con el servicio apagado, y lo leído en el teléfono deja de figurar como pendiente (también en vivo). Si lo último fue una respuesta automática, sigue pendiente.
 - Importar 100 mensajes: de unos 30 s a menos de 1 s de guardado (por lote, no uno por uno).

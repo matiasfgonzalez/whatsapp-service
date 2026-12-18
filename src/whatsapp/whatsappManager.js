@@ -34,7 +34,7 @@ import {
   storeMediaBuffer,
   sendModeFor,
 } from '../services/mediaStore.js';
-import { LineAuth, paintedQr } from './webLogin.js';
+import { LineAuth, paintedQr, qrGate } from './webLogin.js';
 import { importHistory, markReadFromPhone, normalizeUnread } from '../services/historyImport.js';
 
 const { Client, MessageMedia } = pkg;
@@ -52,6 +52,9 @@ const QR_MAX_RETRIES = Number(process.env.QR_MAX_RETRIES || 6);
 // Cuánto se espera a que abra el navegador y cargue WhatsApp Web. La librería trae 30 s,
 // que no alcanzan en el primer arranque con un disco lento o un servidor chico.
 const START_TIMEOUT_MS = Number(process.env.START_TIMEOUT_MS || 120_000);
+// Al restaurar una línea vinculada, cuánto retener el QR que pide la librería antes de
+// que WhatsApp Web lea la sesión guardada (ver qrGate)
+const RESTORE_QR_HOLD_MS = Number(process.env.RESTORE_QR_HOLD_MS ?? 20_000);
 
 // Máximo de líneas abiertas a la vez en este servidor (cada una es un Chromium de
 // 150–350 MB). 0 = sin límite. Protege al host de quedarse sin memoria.
@@ -187,6 +190,8 @@ class WhatsAppManager {
     const rssMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
     console.log(`🧩 Iniciando ${businessId} (líneas abiertas: ${this.clients.size + 1}, memoria del proceso: ${rssMb} MB)`);
 
+    // Con perfil guardado puede que ya esté vinculada: el primer QR se retiene un rato
+    const restoring = fs.existsSync(path.join(SESSIONS_DIR, `session-${businessId}`));
     const client = new Client({
       authStrategy: new LineAuth({ clientId: businessId, dataPath: SESSIONS_DIR }),
       qrMaxRetries: QR_MAX_RETRIES,
@@ -204,7 +209,7 @@ class WhatsAppManager {
     });
 
     this.clients.set(businessId, client);
-    this._bindEvents(businessId, client);
+    this._bindEvents(businessId, client, { qrHoldMs: restoring ? RESTORE_QR_HOLD_MS : 0 });
 
     client.initialize().catch(async (err) => {
       // Si se cerró a propósito mientras arrancaba (logout/eliminar), no es un error
@@ -227,9 +232,11 @@ class WhatsAppManager {
     return { message: 'Sesión inicializándose', status: 'initializing' };
   }
 
-  _bindEvents(businessId, client) {
+  _bindEvents(businessId, client, { qrHoldMs = 0 } = {}) {
+    const latestQr = qrGate({ holdMs: qrHoldMs });
     client.on('qr', async (qr) => {
       try {
+        if (!(await latestQr())) return;
         const qrImage = await qrcode.toDataURL(await paintedQr(client.pupPage, qr));
         // Mientras tanto pudo cerrarse la línea o escanearse el código
         if (this.clients.get(businessId) !== client) return;
