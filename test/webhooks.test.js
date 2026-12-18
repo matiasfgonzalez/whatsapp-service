@@ -108,3 +108,7 @@ test('toWebhookEvent: reacción, edición y eliminación', () => {
   // Otros cambios (cita completada, origen) no generan webhook
   assert.equal(toWebhookEvent({ type: 'message.updated', data: { message: base } }), null);
 });
+
+test('destacar un mensaje es interno: no sale por webhooks', () => {
+  assert.equal(toWebhookEvent({ type: 'message.updated', data: { message: { id: 'm' }, change: { kind: 'star' } } }), null);
+});

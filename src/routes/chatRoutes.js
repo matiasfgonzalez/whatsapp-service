@@ -3,7 +3,7 @@ import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
 import { IGNORED_TYPES, markChatRead, markedUnreadData, messageKeyId, VISIBLE_TYPE } from '../services/messageStore.js';
-import { REACTION_SELECT, withReactions } from '../services/reactions.js';
+import { REACTION_SELECT, publishUpdated, withReactions } from '../services/reactions.js';
 import { SHARED_KINDS, sharedWhere, toSharedItem } from '../services/sharedFiles.js';
 import { MAX_PINNED, chatPatchData, snoozedWhere, takesPinSlot, waitingWhere } from '../services/chatPins.js';
 import {
@@ -224,9 +224,45 @@ router.get('/:chatId/messages', async (req, res) => {
   });
 });
 
+const starSchema = z.object({ starred: z.boolean() });
+
+/**
+ * PATCH /chats/:chatId/messages/:messageId — Destacar o quitar de destacados
+ * { starred: boolean }. Sólo en la base del panel: no cambia nada en WhatsApp.
+ * Un mensaje eliminado para todos no se puede destacar (sí quitarlo).
+ * Avisa en vivo con `message.updated` (sin webhook: es interno).
+ */
+router.patch('/:chatId/messages/:messageId', async (req, res) => {
+  const parsed = starSchema.safeParse(req.body || {});
+  if (!parsed.success) return sendValidationError(res, parsed.error);
+  const chat = await loadOwnedChat(req, res);
+  if (!chat) return;
+  const message = await prisma.message.findFirst({
+    where: { id: req.params.messageId, chatId: chat.id, type: VISIBLE_TYPE },
+    select: { id: true, chatId: true, starredAt: true, revokedAt: true },
+  });
+  if (!message) return res.status(404).json({ error: 'Mensaje no encontrado', code: 'MESSAGE_NOT_FOUND' });
+  const { starred } = parsed.data;
+  if (starred && message.revokedAt) {
+    return res.status(409).json({ error: 'El mensaje se eliminó', code: 'MESSAGE_REVOKED' });
+  }
+  if (starred !== !!message.starredAt) {
+    await prisma.message.update({
+      where: { id: message.id },
+      data: { starredAt: starred ? new Date() : null },
+    });
+    await publishUpdated(chat.business.businessId, { userId: req.user.id }, message, { kind: 'star' });
+  }
+  const fresh = await prisma.message.findUnique({
+    where: { id: message.id },
+    include: { reactions: REACTION_SELECT },
+  });
+  res.json(withReactions(fresh));
+});
+
 /**
  * GET /chats/:chatId/shared — Archivos compartidos: kind=media (fotos y videos) | docs |
- * links. Más nuevos primero, paginado con before + beforeId. Sin cursor trae además los
+ * links | starred (destacados). Más nuevos primero, paginado con before + beforeId. Sin cursor trae además los
  * totales de cada tipo.
  */
 router.get('/:chatId/shared', async (req, res) => {

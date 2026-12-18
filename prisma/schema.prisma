@@ -141,6 +141,8 @@ model Message {
   // conserva en la base pero la API no lo muestra)
   editedAt      DateTime? @map("edited_at")
   revokedAt     DateTime? @map("revoked_at")
+  // Destacado desde el panel (sólo en la base: no se sincroniza con el teléfono)
+  starredAt     DateTime? @map("starred_at")
   timestamp     DateTime  @default(now())
   createdAt     DateTime  @default(now()) @map("created_at")
 
@@ -150,6 +152,7 @@ model Message {
 
   @@unique([businessId, waMessageId])
   @@index([chatId, timestamp])
+  @@index([chatId, starredAt])
   @@index([businessId, timestamp])
   // Búsqueda de texto (requiere la extensión pg_trgm, la crea la migración)
   @@index([body(ops: raw("gin_trgm_ops"))], type: Gin, map: "messages_body_trgm_idx")

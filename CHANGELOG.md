@@ -4,6 +4,9 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 
 ## [Sin publicar] — 2026-12-13
 
+### Agregado
+- Mensajes destacados: `PATCH /chats/:chatId/messages/:messageId { starred }` y `GET /chats/:chatId/shared?kind=starred` (más nuevos primero, con su total en `counts`). Los mensajes traen `starredAt`. Se guarda sólo en la base (migración `message_starred`, índice `(chat_id, starred_at)`): no cambia nada en WhatsApp ni dispara webhooks. Un mensaje eliminado para todos no se puede destacar y sale de la lista.
+
 ### Cambiado
 - `GET /chats`: cada conversación con no leídos trae `waitingSince`, el primer mensaje del cliente sin responder (las respuestas automáticas y programadas no cuentan como respuesta). Antes el panel contaba la espera desde el último mensaje: si el cliente escribió varias veces, parecía que esperaba menos. Es una consulta más por página (sólo si hay no leídos); usa el índice `(chat_id, timestamp)`.
 - `GET /chats?filter=snoozed` ordena las pospuestas por la hora en que vuelven, la más próxima primero, en vez de por el último mensaje. El cursor de la página siguiente sigue ese orden. `mergeWhere` junta dos rangos sobre un mismo campo en vez de reemplazar uno.

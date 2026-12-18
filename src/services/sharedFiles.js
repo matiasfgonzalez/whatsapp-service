@@ -1,9 +1,9 @@
 /**
- * "Archivos compartidos" de una conversación: fotos y videos, documentos y enlaces.
- * Lo eliminado para todos no aparece.
+ * "Archivos compartidos" de una conversación: fotos y videos, documentos, enlaces y
+ * mensajes destacados desde el panel. Lo eliminado para todos no aparece.
  */
 
-export const SHARED_KINDS = ['media', 'docs', 'links'];
+export const SHARED_KINDS = ['media', 'docs', 'links', 'starred'];
 
 // Enlaces escritos en un mensaje: http(s)://… o www.…
 const LINK_RE = /\b(?:https?:\/\/|www\.)[^\s<>"'()]+[^\s<>"'().,;:!?]/gi;
@@ -36,6 +36,8 @@ export function sharedWhere(kind) {
           { body: { contains: 'www.', mode: 'insensitive' } },
         ],
       };
+    case 'starred':
+      return { ...base, starredAt: { not: null } };
     default:
       return null;
   }
@@ -57,5 +59,6 @@ export function toSharedItem(m, kind) {
     cached: !!m.mediaFile,
     caption: m.body ? m.body.slice(0, 300) : '',
     ...(kind === 'links' && { links: extractLinks(m.body) }),
+    ...(kind === 'starred' && { starredAt: m.starredAt, authorName: m.authorName ?? null }),
   };
 }
