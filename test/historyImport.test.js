@@ -40,9 +40,9 @@ test('chatPatch: importar lo viejo no mueve la conversación ni suma no leídos'
   assert.deepEqual(patch, { unreadCount: 0 });
 });
 
-test('chatPatch: lo que llegó con el servicio apagado la actualiza y la desarchiva', () => {
+test('chatPatch: lo que llegó con el servicio apagado la actualiza, la desarchiva y la saca de pospuestas', () => {
   const patch = chatPatch({ ...base, newest: item('in', 20), fresh: [item('in', 15), item('in', 20)], waUnread: 2 });
-  assert.deepEqual(patch, { lastMessageAt: at(20), lastMessage: 'último', archived: false, unreadCount: 2 });
+  assert.deepEqual(patch, { lastMessageAt: at(20), lastMessage: 'último', archived: false, snoozedUntil: null, unreadCount: 2 });
 });
 
 test('chatPatch: si respondió el bot, sigue esperando a una persona', () => {

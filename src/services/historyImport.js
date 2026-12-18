@@ -74,7 +74,8 @@ export function chatPatch({ chat, newest, preview, fresh, waUnread, answeredByBo
     patch.lastMessage = preview;
   }
   const missed = fresh.filter((i) => i.direction === 'in' && i.timestamp.getTime() > before).length;
-  if (missed) patch.archived = false;
+  // Como un mensaje en vivo: si el cliente escribió, sale de archivadas y de pospuestas
+  if (missed) Object.assign(patch, { archived: false, snoozedUntil: null });
   // Cuando responde el bot, WhatsApp da el chat por leído, pero el cliente sigue esperando a una persona
   if (answeredByBot) {
     if (missed) patch.unreadCount = { increment: missed };
