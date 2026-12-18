@@ -13,6 +13,7 @@ import { EventEmitter } from 'events';
  *   message.status   → { id, waMessageId, status }
  *   message.updated  → { message, chatId } mensaje modificado (p.ej. se completó la cita)
  *   chat.updated     → chat actualizado (unread, preview, etc)
+ *   chat.snooze_ended → { chat: { id, name, phone } } venció una posposición: vuelve a "Esperando"
  */
 class EventBus extends EventEmitter {
   publish(type, businessId, data) {

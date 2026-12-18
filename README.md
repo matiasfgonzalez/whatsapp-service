@@ -675,7 +675,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `GET`    | `/api/v1/stats`              | Métricas del día + serie de 14 días |
 | `GET`    | `/api/v1/stats/response`     | Mediana del tiempo de respuesta de una persona `?days=7&businessId=` → `{ days, medianSeconds, samples }` |
 | `GET`    | `/api/v1/audit-logs`         | Auditoría `?page=&limit=&action=` |
-| `GET`    | `/api/v1/events`             | **Server-Sent Events**: `session.status`, `message.new`, `message.status`, `message.updated` (cita completada, reacciones), `chat.updated` |
+| `GET`    | `/api/v1/events`             | **Server-Sent Events**: `session.status`, `message.new`, `message.status`, `message.updated` (cita completada, reacciones), `chat.updated`, `chat.snooze_ended` (venció una posposición) |
 
 **Webhooks salientes (`/api/v1/webhooks`)** — POST firmado a tu URL ante cada evento.
 

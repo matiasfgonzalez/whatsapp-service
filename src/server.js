@@ -25,6 +25,7 @@ import webhookRoutes from './routes/webhookRoutes.js';
 import { startAutomationEngine } from './services/automationEngine.js';
 import { slowRequests } from './middleware/slowRequests.js';
 import { startScheduler, stopScheduler } from './services/scheduler.js';
+import { startSnoozeSweep, stopSnoozeSweep } from './services/snoozeSweep.js';
 import { getConfigWarnings } from './lib/config.js';
 import { startMediaRetention, stopMediaRetention } from './services/mediaStore.js';
 import { startWebhooks, stopWebhooks } from './services/webhooks.js';
@@ -156,6 +157,7 @@ const server = app.listen(PORT, () => {
     console.log('⏸️  Tareas en segundo plano desactivadas (BACKGROUND_JOBS=false)');
   } else {
     startScheduler();
+    startSnoozeSweep();
     startMediaRetention();
     startWebhooks();
   }
@@ -169,6 +171,7 @@ const server = app.listen(PORT, () => {
 const shutdown = async (signal) => {
   console.log(`\n🛑 ${signal} recibido. Cerrando sesiones...`);
   stopScheduler();
+  stopSnoozeSweep();
   stopMediaRetention();
   stopWebhooks();
   await whatsappManager.destroyAll();
