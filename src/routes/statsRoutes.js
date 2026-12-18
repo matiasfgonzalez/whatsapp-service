@@ -2,6 +2,7 @@ import express from 'express';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
 import { responseStats } from '../services/chatSummary.js';
+import { waitingWhere } from '../services/chatPins.js';
 import { IGNORED_TYPES } from '../services/messageStore.js';
 
 const router = express.Router();
@@ -32,7 +33,7 @@ router.get('/', async (req, res) => {
   // Todas filtran por dueño en la misma consulta: salen juntas, sin esperar la lista de números
   const [businesses, unreadChats, activeRules, pendingScheduled, daily] = await Promise.all([
     prisma.business.findMany({ where: business, select: { businessId: true } }),
-    prisma.chat.count({ where: { business, unreadCount: { gt: 0 }, archived: false } }),
+    prisma.chat.count({ where: { business, archived: false, ...waitingWhere() } }),
     prisma.autoReplyRule.count({ where: { business, active: true } }),
     prisma.scheduledMessage.count({ where: { business, status: 'pending' } }),
     prisma.$queryRaw`

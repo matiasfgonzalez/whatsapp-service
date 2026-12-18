@@ -10,6 +10,7 @@ import {
   invalidateUserLines,
 } from '../lib/businessOwnership.js';
 import { invalidateBusinessCache } from '../services/messageStore.js';
+import { waitingWhere } from '../services/chatPins.js';
 import {
   BUSINESS_ID_REGEX,
   validateBusinessId,
@@ -341,7 +342,7 @@ router.get('/businesses', async (req, res) => {
       }),
       prisma.chat.groupBy({
         by: ['businessId'],
-        where: { businessId: { in: ids }, unreadCount: { gt: 0 }, archived: false },
+        where: { businessId: { in: ids }, archived: false, ...waitingWhere() },
         _count: { _all: true },
       }),
     ]);

@@ -85,6 +85,8 @@ model Chat {
   pinnedAt        DateTime? @map("pinned_at")
   // Marcada como no leída desde el panel: la conciliación al reconectar no la pisa
   markedUnread    Boolean   @default(false) @map("marked_unread")
+  // Pospuesta: fuera de "Esperando" hasta esta fecha (vuelve sola, o antes si escribe el cliente)
+  snoozedUntil    DateTime? @map("snoozed_until")
   // Foto de perfil guardada en MEDIA_DIR/avatars (null = sin foto o privada) y cuándo se consultó
   avatarFile      String?   @map("avatar_file")
   avatarCheckedAt DateTime? @map("avatar_checked_at")

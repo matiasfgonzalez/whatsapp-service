@@ -635,7 +635,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 
 | Método  | Ruta                  | Descripción |
 | ------- | --------------------- | ----------- |
-| `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|archived&tag=<tagId>&order=newest\|oldest&cursor=`. Cada chat trae `tags: [{ id, name, color }]` y `pinnedAt`. La primera página empieza por las fijadas |
+| `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|snoozed\|archived&tag=<tagId>&order=newest\|oldest&cursor=`. `unread` ("Esperando") excluye las pospuestas vigentes; `snoozed` las lista. Cada chat trae `tags: [{ id, name, color }]`, `pinnedAt` y `snoozedUntil`. La primera página empieza por las fijadas |
 | `GET`   | `/:chatId`            | Detalle (incluye `tags` y `notesCount`) |
 | `GET`   | `/:chatId/messages`   | Mensajes `?before=<ISO>&beforeId=&limit=` (orden cronológico). Cada uno trae `reactions: [{ emoji, fromMe, senderName, senderPhone, timestamp }]` (una por persona), `editedAt` (editado en WhatsApp) y `revokedAt` (eliminado para todos: llega sin contenido) |
 | `GET`   | `/:chatId/shared`     | Archivos compartidos `?kind=media\|docs\|links&before=&beforeId=&limit=` (más nuevos primero; sin cursor trae `counts` de cada tipo). Sin eliminados; `cached` dice si el archivo ya está en el servidor |
@@ -646,7 +646,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `POST`  | `/:chatId/sync`       | Importa historial de esa conversación |
 | `GET`   | `/:chatId/summary`    | `{ messages: { total, incoming, outgoing, automated }, firstMessageAt, response: { medianSeconds, samples } }` — tiempo de respuesta de una persona en los últimos 500 mensajes |
 | `GET`   | `/:chatId/export`     | Conversación completa en texto plano (`?tz=` zona IANA; adjuntos como `[Foto]`, sin eliminados). Queda auditado como `chat.export` |
-| `PATCH` | `/:chatId`            | `{ archived?, name?, pinned?, botPausedUntil? }` — `pinned` la fija arriba de la lista (máx. 5, `409 PIN_LIMIT`; archivar desfija); `botPausedUntil` (ISO, máx. 30 días; `null` reactiva) pausa las respuestas automáticas en esa conversación |
+| `PATCH` | `/:chatId`            | `{ archived?, name?, pinned?, snoozedUntil?, botPausedUntil? }` — `pinned` la fija arriba de la lista (máx. 5, `409 PIN_LIMIT`; archivar desfija); `snoozedUntil` (ISO futura, máx. 30 días; `null` quita) la pospone: queda no leída pero fuera de "Esperando" hasta esa hora, y vuelve antes si escribe el cliente (abrirla, responder o archivar la quita); `botPausedUntil` (ISO, máx. 30 días; `null` reactiva) pausa las respuestas automáticas en esa conversación |
 | `PUT`   | `/:chatId/tags`       | Reemplaza las etiquetas `{ tagIds: [] }` (máx. 20) |
 | `GET`   | `/:chatId/notes`      | Notas internas (nunca se envían al contacto), más nuevas primero |
 | `POST`  | `/:chatId/notes`      | `{ body }` (máx. 2000) |

@@ -230,7 +230,7 @@ export async function markReadFromPhone(businessId, waChatId, unread = 0, { keep
   if (await lastIsAutomated(chat.id)) return false;
   const updated = await prisma.chat.update({
     where: { id: chat.id },
-    data: { unreadCount: unread, ...(unread === 0 && { markedUnread: false }) },
+    data: { unreadCount: unread, ...(unread === 0 && { markedUnread: false, snoozedUntil: null }) },
   });
   bus.publish('chat.updated', businessId, { chat: updated, userId: business.userId });
   return true;

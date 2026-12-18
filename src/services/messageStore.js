@@ -321,11 +321,12 @@ async function touchChat(
       archived: false,
       // Si respondió una persona, la conversación se considera leída.
       // Las respuestas automáticas y programadas no: el cliente sigue esperando a alguien.
+      // Si escribe el cliente, una conversación pospuesta vuelve a "Esperando" en el acto
       ...(incoming
-        ? { unreadCount: { increment: 1 } }
+        ? { unreadCount: { increment: 1 }, snoozedUntil: null }
         : automated
           ? {}
-          : { unreadCount: 0, markedUnread: false }),
+          : { unreadCount: 0, markedUnread: false, snoozedUntil: null }),
     },
   });
 }
@@ -708,7 +709,7 @@ export async function recordFailedOutgoing(
 export async function markChatRead(chatId) {
   return prisma.chat.update({
     where: { id: chatId },
-    data: { unreadCount: 0, markedUnread: false },
+    data: { unreadCount: 0, markedUnread: false, snoozedUntil: null },
   });
 }
 
@@ -719,6 +720,7 @@ export async function markChatRead(chatId) {
 export const markedUnreadData = (chat) => ({
   unreadCount: Math.max(chat.unreadCount ?? 0, 1),
   markedUnread: true,
+  snoozedUntil: null,
 });
 
 const laterDate = (a, b) => (!a ? (b ?? null) : !b ? a : a.getTime() >= b.getTime() ? a : b);
@@ -744,6 +746,7 @@ export function mergedChatData(lidChat, target, phone) {
     botPausedUntil: laterDate(lidChat.botPausedUntil, target.botPausedUntil),
     pinnedAt: target.pinnedAt ?? lidChat.pinnedAt ?? null,
     markedUnread: !!(target.markedUnread || lidChat.markedUnread),
+    snoozedUntil: laterDate(lidChat.snoozedUntil, target.snoozedUntil),
     archived: !!(target.archived && lidChat.archived),
   };
 }

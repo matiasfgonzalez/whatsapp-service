@@ -5,7 +5,7 @@ import whatsappManager from '../whatsapp/whatsappManager.js';
 import { markChatRead, markedUnreadData, messageKeyId, VISIBLE_TYPE } from '../services/messageStore.js';
 import { REACTION_SELECT, withReactions } from '../services/reactions.js';
 import { SHARED_KINDS, sharedWhere, toSharedItem } from '../services/sharedFiles.js';
-import { MAX_PINNED, chatPatchData, takesPinSlot } from '../services/chatPins.js';
+import { MAX_PINNED, chatPatchData, snoozedWhere, takesPinSlot, waitingWhere } from '../services/chatPins.js';
 import {
   DEFAULT_EXPORT_TZ,
   exportDateFormatter,
@@ -42,6 +42,7 @@ const chatSelect = {
   lastMessage: true,
   archived: true,
   pinnedAt: true,
+  snoozedUntil: true,
   botPausedUntil: true,
   avatarFile: true,
   avatarCheckedAt: true,
@@ -85,7 +86,8 @@ async function loadOwnedChat(req, res, { detail = false } = {}) {
  * GET /chats — Conversaciones del usuario, más recientes primero. La primera página
  * (sin cursor) empieza por las fijadas que cumplan el filtro, la última fijada primero;
  * las páginas siguientes nunca las repiten.
- * Query: businessId?, search?, filter=all|unread|archived, tag? (id de etiqueta),
+ * Query: businessId?, search?, filter=all|unread|snoozed|archived, tag? (id de etiqueta),
+ *        (unread = "Esperando": sin leer y no pospuestas; snoozed = pospuestas vigentes)
  *        order=newest|oldest (oldest: las que esperan hace más tiempo primero),
  *        limit (1-100), cursor (`nextCursor` de la página anterior)
  */
@@ -101,7 +103,8 @@ router.get('/', async (req, res) => {
       ...(typeof businessId === 'string' && businessId && { businessId }),
     },
     archived: filter === 'archived',
-    ...(filter === 'unread' && { unreadCount: { gt: 0 } }),
+    ...(filter === 'unread' && waitingWhere()),
+    ...(filter === 'snoozed' && snoozedWhere()),
     ...(typeof tag === 'string' && tag && { tags: { some: { tagId: tag } } }),
   };
   if (typeof cursor === 'string' && cursor) {
@@ -621,6 +624,13 @@ const patchSchema = z
     name: z.string().trim().min(1).max(100).optional(),
     // Fijar arriba de la lista del panel (no cambia nada en WhatsApp)
     pinned: z.boolean().optional(),
+    // Posponer: fuera de "Esperando" hasta esa fecha (null = quitar)
+    snoozedUntil: z.coerce
+      .date()
+      .refine((d) => d.getTime() > Date.now(), 'La fecha tiene que ser futura')
+      .refine((d) => d.getTime() < Date.now() + 31 * 24 * 3600 * 1000, 'Máximo 30 días')
+      .nullable()
+      .optional(),
     // Pausar las respuestas automáticas en esta conversación (null = reactivar)
     botPausedUntil: z.coerce
       .date()
@@ -631,8 +641,9 @@ const patchSchema = z
   .refine((d) => Object.keys(d).length > 0, 'No hay cambios para guardar');
 
 /**
- * PATCH /chats/:chatId — Archivar / renombrar contacto / fijar (`pinned`) / pausar el bot
- * (`botPausedUntil`). Archivar desfija; fijar una archivada la devuelve a la bandeja.
+ * PATCH /chats/:chatId — Archivar / renombrar contacto / fijar (`pinned`) / posponer
+ * (`snoozedUntil`) / pausar el bot (`botPausedUntil`). Archivar desfija y quita la
+ * posposición; fijar o posponer una archivada la devuelve a la bandeja.
  */
 router.patch('/:chatId', async (req, res) => {
   const chat = await loadOwnedChat(req, res);
