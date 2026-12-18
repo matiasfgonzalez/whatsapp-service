@@ -82,16 +82,26 @@ export const withReactions = (m) =>
 
 const findParent = (businessId, parentId) => findByWaId(businessId, parentId);
 
-/** Avisa en vivo que un mensaje cambió (con sus reacciones, en forma pública) */
-export async function publishUpdated(businessId, business, message) {
+/**
+ * Avisa en vivo que un mensaje cambió (con sus reacciones, en forma pública).
+ * `change` dice qué cambió, para los webhooks: { kind: 'reaction', reaction? } |
+ * { kind: 'edit' } | { kind: 'revoke' }.
+ */
+export async function publishUpdated(businessId, business, message, change) {
   const fresh = await prisma.message.findUnique({
     where: { id: message.id },
-    include: { reactions: REACTION_SELECT },
+    include: {
+      reactions: REACTION_SELECT,
+      chat: { select: { id: true, waChatId: true, name: true, phone: true, isGroup: true } },
+    },
   });
   if (!fresh) return;
+  const { chat, ...rest } = fresh;
   bus.publish('message.updated', businessId, {
-    message: withReactions(fresh),
+    message: withReactions(rest),
     chatId: message.chatId,
+    chat,
+    change,
     userId: business.userId,
   });
 }
@@ -114,12 +124,13 @@ export function applyReaction(businessId, reaction, { describe } = {}) {
     // Los eventos pueden llegar desordenados: una más vieja no pisa a la guardada
     if (stored && stored.timestamp > reaction.timestamp) return false;
 
+    let senderName = stored?.senderName ?? null;
     if (!reaction.emoji) {
       if (!stored) return false;
       await prisma.messageReaction.delete({ where });
     } else {
       if (stored?.emoji === reaction.emoji) return false;
-      const senderName = reaction.fromMe ? null : ((await describe?.(reaction.sender)) ?? stored?.senderName ?? null);
+      senderName = reaction.fromMe ? null : ((await describe?.(reaction.sender)) ?? senderName);
       const data = { emoji: reaction.emoji, senderName, timestamp: reaction.timestamp };
       await prisma.messageReaction.upsert({
         where,
@@ -127,7 +138,13 @@ export function applyReaction(businessId, reaction, { describe } = {}) {
         update: data,
       });
     }
-    await publishUpdated(businessId, business, message);
+    await publishUpdated(businessId, business, message, {
+      kind: 'reaction',
+      reaction: {
+        ...publicReaction({ ...reaction, senderName }),
+        removed: !reaction.emoji,
+      },
+    });
     return true;
   });
 }
@@ -158,7 +175,8 @@ export function replaceReactions(businessId, parentId, current, { describe } = {
         update: data,
       });
     }
-    await publishUpdated(businessId, business, message);
+    // Varias juntas (al conectar): el webhook recibe la lista completa, sin una en particular
+    await publishUpdated(businessId, business, message, { kind: 'reaction', reaction: null });
     return true;
   });
 }

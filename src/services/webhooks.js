@@ -20,7 +20,15 @@ import { resolveBusiness } from './messageStore.js';
  * creciente; tras varias fallas definitivas seguidas el webhook se desactiva.
  */
 
-export const WEBHOOK_EVENTS = ['message.received', 'message.sent', 'message.status', 'session.status'];
+export const WEBHOOK_EVENTS = [
+  'message.received',
+  'message.sent',
+  'message.status',
+  'message.reaction',
+  'message.edited',
+  'message.revoked',
+  'session.status',
+];
 
 // Espera antes de cada intento: inmediato, 30 s, 2 min, 10 min, 1 h, 6 h
 export const BACKOFF_MS = [0, 30_000, 120_000, 600_000, 3_600_000, 21_600_000];
@@ -75,10 +83,47 @@ export function toWebhookEvent(evt) {
       };
     case 'message.status':
       return { event: 'message.status', data: { waMessageId: d.waMessageId, status: d.status } };
+    case 'message.updated':
+      return updatedEvent(d);
     case 'session.status':
       return {
         event: 'session.status',
         data: { status: d.status, hasQR: !!d.hasQR, error: d.error ?? null },
+      };
+    default:
+      return null;
+  }
+}
+
+// Lo mínimo para ubicar un mensaje (sin su contenido)
+const pickRef = (m) =>
+  m && { id: m.id, waMessageId: m.waMessageId, direction: m.direction, type: m.type, timestamp: m.timestamp };
+
+/** Reacción, edición o eliminación de un mensaje (`message.updated` con `change`) */
+function updatedEvent(d) {
+  const chat = pickChat(d.chat);
+  switch (d.change?.kind) {
+    case 'reaction':
+      return {
+        event: 'message.reaction',
+        data: {
+          message: pickRef(d.message),
+          chat,
+          // La que cambió (null si llegaron varias juntas al conectar) y cómo quedaron todas
+          reaction: d.change.reaction ?? null,
+          reactions: d.message?.reactions ?? [],
+        },
+      };
+    case 'edit':
+      return {
+        event: 'message.edited',
+        data: { message: { ...pickMessage(d.message), editedAt: d.message?.editedAt ?? null }, chat },
+      };
+    case 'revoke':
+      // Sin el contenido: quien lo eliminó no quiere que se vea
+      return {
+        event: 'message.revoked',
+        data: { message: { ...pickRef(d.message), revokedAt: d.message?.revokedAt ?? null }, chat },
       };
     default:
       return null;

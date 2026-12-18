@@ -685,7 +685,16 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `GET`    | `/:id/deliveries` | Últimas 50 entregas `?status=failed&payload=1` |
 | `POST`   | `/:id/deliveries/:deliveryId/redeliver` | Reenviar una entrega |
 
-Eventos: `message.received`, `message.sent`, `message.status`, `session.status` (y `ping` en las pruebas). Cuerpo:
+Eventos: `message.received`, `message.sent`, `message.status`, `message.reaction`, `message.edited`,
+`message.revoked`, `session.status` (y `ping` en las pruebas).
+
+- `message.reaction`: `data.message` (id, waMessageId, direction, type, timestamp, sin el texto), `data.reaction`
+  (`{ emoji, fromMe, senderName, senderPhone, timestamp, removed }`; `null` si llegaron varias juntas al
+  conectar) y `data.reactions` (cómo quedaron todas).
+- `message.edited`: `data.message` con el texto nuevo y `editedAt`.
+- `message.revoked`: `data.message` sólo con id, waMessageId, direction, type, timestamp y `revokedAt`; nunca el contenido.
+
+Cuerpo:
 
 ```json
 { "id": "uuid de la entrega", "event": "message.received", "createdAt": "ISO", "businessId": "mi-negocio",

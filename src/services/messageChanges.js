@@ -49,7 +49,7 @@ export function applyEdit(businessId, waMessageId, newBody, at = new Date()) {
     // Las ediciones llegan desordenadas a veces: una más vieja no pisa a la guardada
     if (message.editedAt && message.editedAt > at) return false;
     await prisma.message.update({ where: { id: message.id }, data: { body: newBody, editedAt: at } });
-    await publishUpdated(businessId, business, message);
+    await publishUpdated(businessId, business, message, { kind: 'edit' });
     await refreshPreview(
       businessId,
       business,
@@ -71,7 +71,7 @@ export function applyRevoke(businessId, waMessageId, at = new Date()) {
     const { business, message } = found;
     if (message.revokedAt) return false;
     await prisma.message.update({ where: { id: message.id }, data: { revokedAt: at } });
-    await publishUpdated(businessId, business, message);
+    await publishUpdated(businessId, business, message, { kind: 'revoke' });
     await refreshPreview(businessId, business, message, REVOKED_PREVIEW);
     return true;
   });

@@ -344,7 +344,7 @@ model Webhook {
   businessId      String?   @map("business_id")
   url             String
   description     String?
-  // Eventos suscriptos: message.received, message.sent, message.status, session.status
+  // Eventos suscriptos: ver WEBHOOK_EVENTS en src/services/webhooks.js
   events          String[]
   secretEncrypted String    @map("secret_encrypted") // AES-256-GCM (ver lib/apiKeyHash.js)
   secretHint      String    @map("secret_hint")

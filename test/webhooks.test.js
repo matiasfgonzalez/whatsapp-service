@@ -79,3 +79,32 @@ test('postJson rechaza IPs internas literales (Node no llama a lookup)', async (
   // Nombre que resuelve a loopback: lo frena safeLookup al conectar
   await assert.rejects(postJson('http://localhost:9/x', '{}', {}), { code: 'WEBHOOK_PRIVATE_ADDRESS' });
 });
+
+test('toWebhookEvent: reacción, edición y eliminación', () => {
+  const chat = { id: 'c', waChatId: 'w@c.us', name: 'Ana', phone: '549', isGroup: false, extra: 1 };
+  const base = { id: 'm', waMessageId: 'false_w@c.us_X', direction: 'in', type: 'chat', timestamp: 't', body: 'secreto' };
+  const reaction = { emoji: '👍', fromMe: false, senderName: 'Ana', senderPhone: '549', timestamp: 't', removed: false };
+
+  let r = toWebhookEvent({ type: 'message.updated', data: { message: { ...base, reactions: [reaction] }, chat, change: { kind: 'reaction', reaction } } });
+  assert.equal(r.event, 'message.reaction');
+  assert.deepEqual(r.data.reaction, reaction);
+  assert.deepEqual(r.data.reactions, [reaction]);
+  assert.equal(r.data.message.body, undefined, 'la reacción no repite el contenido');
+  assert.equal(r.data.chat.extra, undefined);
+
+  r = toWebhookEvent({ type: 'message.updated', data: { message: { ...base, reactions: [] }, chat, change: { kind: 'reaction', reaction: null } } });
+  assert.equal(r.data.reaction, null);
+
+  r = toWebhookEvent({ type: 'message.updated', data: { message: { ...base, body: 'nuevo', editedAt: 'e' }, chat, change: { kind: 'edit' } } });
+  assert.equal(r.event, 'message.edited');
+  assert.equal(r.data.message.body, 'nuevo');
+  assert.equal(r.data.message.editedAt, 'e');
+
+  r = toWebhookEvent({ type: 'message.updated', data: { message: { ...base, revokedAt: 'r' }, chat, change: { kind: 'revoke' } } });
+  assert.equal(r.event, 'message.revoked');
+  assert.equal(r.data.message.revokedAt, 'r');
+  assert.ok(!JSON.stringify(r).includes('secreto'), 'un eliminado no manda el contenido');
+
+  // Otros cambios (cita completada, origen) no generan webhook
+  assert.equal(toWebhookEvent({ type: 'message.updated', data: { message: base } }), null);
+});
