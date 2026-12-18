@@ -43,3 +43,39 @@ export function countsFrom(groups) {
   }
   return counts;
 }
+
+/**
+ * Mediana del tiempo de respuesta de una persona en todas las conversaciones del
+ * usuario desde `since`, en una consulta. Mismo criterio que `responseTimes`: cada
+ * respuesta humana cierra un tramo; el tramo mide desde su primer entrante. Las
+ * automáticas y programadas no cuentan ni cortan.
+ * @returns {Promise<{ medianSeconds: number | null, samples: number }>}
+ */
+export async function responseStats(db, { userId, businessId = null, since, ignoredTypes }) {
+  const [row] = await db.$queryRaw`
+    WITH m AS (
+      SELECT m.chat_id, m."timestamp", m.id, m.direction,
+             (m.direction = 'out' AND COALESCE(m.source, '') NOT IN ('automation', 'schedule')) AS human
+      FROM messages m
+      JOIN businesses b ON b.id = m.business_id
+      WHERE b.user_id = ${userId} AND b.active
+        AND (${businessId}::text IS NULL OR b.business_id = ${businessId})
+        AND m."timestamp" >= ${since}
+        AND NOT (m.type = ANY(${ignoredTypes}))
+    ),
+    g AS (
+      SELECT *, SUM(human::int) OVER (PARTITION BY chat_id ORDER BY "timestamp", id) - human::int AS grp
+      FROM m
+    ),
+    waits AS (
+      SELECT EXTRACT(EPOCH FROM (MIN("timestamp") FILTER (WHERE human) - MIN("timestamp") FILTER (WHERE direction = 'in'))) AS secs
+      FROM g
+      GROUP BY chat_id, grp
+      HAVING bool_or(human) AND bool_or(direction = 'in')
+    )
+    SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY secs) AS median, COUNT(*)::int AS samples FROM waits`;
+  return {
+    medianSeconds: row?.samples ? Math.round(Number(row.median)) : null,
+    samples: row?.samples ?? 0,
+  };
+}

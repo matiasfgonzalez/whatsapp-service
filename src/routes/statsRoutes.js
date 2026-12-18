@@ -1,6 +1,8 @@
 import express from 'express';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
+import { responseStats } from '../services/chatSummary.js';
+import { IGNORED_TYPES } from '../services/messageStore.js';
 
 const router = express.Router();
 
@@ -65,6 +67,23 @@ router.get('/', async (req, res) => {
     pendingScheduled,
     daily: series,
   });
+});
+
+/**
+ * GET /stats/response?days=7&businessId= — Mediana de lo que tarda una persona en
+ * responder (sin contar las automáticas) en los últimos `days` días (1-90). Aparte de
+ * /stats porque se consulta mucho menos.
+ */
+router.get('/response', async (req, res) => {
+  const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 90);
+  const { businessId } = req.query;
+  const result = await responseStats(prisma, {
+    userId: req.user.id,
+    businessId: typeof businessId === 'string' && businessId ? businessId : null,
+    since: new Date(Date.now() - days * 86_400_000),
+    ignoredTypes: [...IGNORED_TYPES],
+  });
+  res.json({ days, ...result });
 });
 
 export default router;

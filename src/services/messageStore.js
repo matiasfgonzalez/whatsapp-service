@@ -5,7 +5,7 @@ import { MEDIA_LABEL } from './mediaStore.js';
 import { maxStatus, rememberAck, statusesBelow, takeEarlyAck } from './ackSync.js';
 
 // Tipos de mensaje de sistema que no se muestran en el inbox
-const IGNORED_TYPES = new Set([
+export const IGNORED_TYPES = new Set([
   'e2e_notification',
   'notification_template',
   'notification',

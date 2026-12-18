@@ -672,6 +672,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `POST`   | `/api/v1/scheduled/:id/skip` | Saltear solo esta ocurrencia de una serie y programar la siguiente |
 | `GET/POST/PUT/DELETE` | `/api/v1/templates[/:id]` | Plantillas del usuario |
 | `GET`    | `/api/v1/stats`              | Métricas del día + serie de 14 días |
+| `GET`    | `/api/v1/stats/response`     | Mediana del tiempo de respuesta de una persona `?days=7&businessId=` → `{ days, medianSeconds, samples }` |
 | `GET`    | `/api/v1/audit-logs`         | Auditoría `?page=&limit=&action=` |
 | `GET`    | `/api/v1/events`             | **Server-Sent Events**: `session.status`, `message.new`, `message.status`, `message.updated` (cita completada, reacciones), `chat.updated` |
 
