@@ -51,6 +51,28 @@ test('chatPatch: si respondió el bot, sigue esperando a una persona', () => {
   assert.deepEqual(chatPatch({ ...bot, newest: item('out', 12), fresh: [item('in', 11)] }).unreadCount, { increment: 1 });
 });
 
+test('chatPatch: si lo último es una respuesta desde el teléfono, deja de esperar y sale de pospuestas', () => {
+  const reply = item('out', 16);
+  const patch = chatPatch({ ...base, newest: reply, fresh: [item('in', 15), reply], waUnread: 1 });
+  assert.deepEqual(patch, {
+    lastMessageAt: at(16),
+    lastMessage: 'último',
+    archived: false,
+    unreadCount: 0,
+    markedUnread: false,
+    snoozedUntil: null,
+  });
+  // Una respuesta vieja que recién se importa no cambia el estado actual
+  const old = item('out', 5);
+  assert.deepEqual(chatPatch({ ...base, newest: old, fresh: [old], waUnread: 1 }), { unreadCount: 1 });
+  // Lo ya guardado (enviado desde el panel) tampoco cuenta como respuesta nueva
+  assert.deepEqual(chatPatch({ ...base, newest: item('out', 16), fresh: [], waUnread: 1 }), {
+    lastMessageAt: at(16),
+    lastMessage: 'último',
+    unreadCount: 1,
+  });
+});
+
 test('normalizeUnread: -1 es “marcado como no leído”', () => {
   assert.deepEqual([-1, 0, 3, undefined].map(normalizeUnread), [1, 0, 3, 0]);
 });

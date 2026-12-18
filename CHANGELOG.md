@@ -32,6 +32,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- Al importar el historial, una respuesta enviada desde el teléfono mientras el servicio estaba apagado deja la conversación como en vivo: ya no espera respuesta, no queda marcada como no leída y sale de pospuestas. Antes seguía en «Esperando» hasta abrirla.
 - Al importar lo que llegó con el servicio apagado, una conversación pospuesta en la que el cliente escribió vuelve a "Esperando" (igual que con un mensaje en vivo).
 - `GET /chats?filter=unread` desde la segunda página: el cursor pisaba el `AND` que excluye las pospuestas y volvían a aparecer. `mergeWhere` suma las condiciones de los dos (probado contra la base, antes y después del arreglo).
 - Al unir una conversación `@lid` con la del número de la misma persona se perdían sus etiquetas y notas internas (se borraban en cascada con el chat `@lid`), y también si estaba fijada o con el bot en pausa. Ahora pasan a la conversación que queda: etiquetas sin repetir, notas, fijada, la pausa más larga y la regla de la última respuesta automática. Probado con una base falsa (`test/mergeLidChats.test.js`) y contra Postgres con un negocio desechable.
