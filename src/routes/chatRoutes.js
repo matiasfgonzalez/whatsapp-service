@@ -5,6 +5,7 @@ import whatsappManager from '../whatsapp/whatsappManager.js';
 import { markChatRead, messageKeyId, VISIBLE_TYPE } from '../services/messageStore.js';
 import { REACTION_SELECT, withReactions } from '../services/reactions.js';
 import { SHARED_KINDS, sharedWhere, toSharedItem } from '../services/sharedFiles.js';
+import { MAX_PINNED, chatPatchData, takesPinSlot } from '../services/chatPins.js';
 import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
@@ -30,6 +31,7 @@ const chatSelect = {
   lastMessageAt: true,
   lastMessage: true,
   archived: true,
+  pinnedAt: true,
   botPausedUntil: true,
   avatarFile: true,
   avatarCheckedAt: true,
@@ -70,7 +72,9 @@ async function loadOwnedChat(req, res, { detail = false } = {}) {
 }
 
 /**
- * GET /chats — Conversaciones del usuario, más recientes primero.
+ * GET /chats — Conversaciones del usuario, más recientes primero. La primera página
+ * (sin cursor) empieza por las fijadas que cumplan el filtro, la última fijada primero;
+ * las páginas siguientes nunca las repiten.
  * Query: businessId?, search?, filter=all|unread|archived, tag? (id de etiqueta),
  *        limit (1-100), cursor (`nextCursor` de la página anterior)
  */
@@ -105,19 +109,30 @@ router.get('/', async (req, res) => {
     ];
   }
 
-  const chats = await prisma.chat.findMany({
-    where,
-    orderBy: [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
-    take: limit,
-    select: chatSelect,
-  });
+  const firstPage = !(typeof cursor === 'string' && cursor);
+  const [pinned, chats] = await Promise.all([
+    firstPage
+      ? prisma.chat.findMany({
+          where: { ...where, pinnedAt: { not: null } },
+          orderBy: [{ pinnedAt: 'desc' }, { id: 'desc' }],
+          take: MAX_PINNED,
+          select: chatSelect,
+        })
+      : [],
+    prisma.chat.findMany({
+      where: { ...where, pinnedAt: null },
+      orderBy: [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
+      take: limit,
+      select: chatSelect,
+    }),
+  ]);
 
   // Fotos de perfil que faltan o vencieron: se piden en segundo plano y llegan por SSE
-  whatsappManager.queueAvatars(chats);
+  whatsappManager.queueAvatars([...pinned, ...chats]);
 
   const last = chats.at(-1);
   res.json({
-    chats: chats.map(serializeChat),
+    chats: [...pinned, ...chats].map(serializeChat),
     nextCursor:
       chats.length === limit && last?.lastMessageAt ? encodeCursor(last.lastMessageAt, last.id) : null,
   });
@@ -483,6 +498,8 @@ const patchSchema = z
   .object({
     archived: z.boolean().optional(),
     name: z.string().trim().min(1).max(100).optional(),
+    // Fijar arriba de la lista del panel (no cambia nada en WhatsApp)
+    pinned: z.boolean().optional(),
     // Pausar las respuestas automáticas en esta conversación (null = reactivar)
     botPausedUntil: z.coerce
       .date()
@@ -493,7 +510,8 @@ const patchSchema = z
   .refine((d) => Object.keys(d).length > 0, 'No hay cambios para guardar');
 
 /**
- * PATCH /chats/:chatId — Archivar / renombrar contacto / pausar el bot (`botPausedUntil`)
+ * PATCH /chats/:chatId — Archivar / renombrar contacto / fijar (`pinned`) / pausar el bot
+ * (`botPausedUntil`). Archivar desfija; fijar una archivada la devuelve a la bandeja.
  */
 router.patch('/:chatId', async (req, res) => {
   const chat = await loadOwnedChat(req, res);
@@ -502,9 +520,22 @@ router.patch('/:chatId', async (req, res) => {
   const parsed = patchSchema.safeParse(req.body || {});
   if (!parsed.success) return sendValidationError(res, parsed.error);
 
+  const data = chatPatchData(parsed.data, chat);
+  if (takesPinSlot(data, chat)) {
+    const pinnedCount = await prisma.chat.count({
+      where: { business: { userId: req.user.id, active: true }, pinnedAt: { not: null }, archived: false },
+    });
+    if (pinnedCount >= MAX_PINNED) {
+      return res.status(409).json({
+        error: `Podés fijar hasta ${MAX_PINNED} conversaciones. Desfijá otra primero.`,
+        code: 'PIN_LIMIT',
+      });
+    }
+  }
+
   const updated = await prisma.chat.update({
     where: { id: chat.id },
-    data: parsed.data,
+    data,
     select: chatSelect,
   });
   const payload = serializeChat(updated);
