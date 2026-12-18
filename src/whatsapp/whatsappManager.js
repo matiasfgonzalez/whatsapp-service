@@ -36,6 +36,13 @@ import {
 } from '../services/mediaStore.js';
 import { LineAuth, paintedQr, qrGate } from './webLogin.js';
 import { toVoiceNote } from '../lib/voiceNote.js';
+import {
+  applyReaction,
+  messagesWithReactions,
+  normalizeReaction,
+  replaceReactions,
+  storedMessageIds,
+} from '../services/reactions.js';
 import { importHistory, markReadFromPhone, normalizeUnread } from '../services/historyImport.js';
 
 const { Client, MessageMedia } = pkg;
@@ -58,6 +65,8 @@ const ACK_SETTLE_MS = Number(process.env.ACK_SETTLE_MS ?? 15_000);
 // Al restaurar una línea vinculada, cuánto retener el QR que pide la librería antes de
 // que WhatsApp Web lea la sesión guardada (ver qrGate)
 const RESTORE_QR_HOLD_MS = Number(process.env.RESTORE_QR_HOLD_MS ?? 20_000);
+// Reacciones que se revisan al conectar (las de los mensajes que WhatsApp Web tiene cargados)
+const REACTION_SYNC_MAX = 400;
 
 // Máximo de líneas abiertas a la vez en este servidor (cada una es un Chromium de
 // 150–350 MB). 0 = sin límite. Protege al host de quedarse sin memoria.
@@ -90,6 +99,7 @@ class WhatsAppManager {
     this.syncing = new Set(); // businessIds poniéndose al día al conectar
     this.ackChecks = new Map(); // "businessId|chatId" → última conciliación de acks
     this.avatarQueues = new Map(); // businessId → { client, queue } fotos de perfil
+    this.contactNames = new Map(); // "businessId|id" → nombre (quien reaccionó)
   }
 
   /**
@@ -352,6 +362,12 @@ class WhatsAppManager {
       updateAck(businessId, msg, ack).catch(() => {});
     });
 
+    client.on('message_reaction', (reaction) => {
+      this._onReaction(businessId, client, reaction).catch((err) =>
+        console.warn(`⚠️  Reacción no guardada (${businessId}): ${err.message}`),
+      );
+    });
+
     client.on('error', (err) => {
       console.error(`💥 Error en cliente ${businessId}:`, err.message);
     });
@@ -382,6 +398,7 @@ class WhatsAppManager {
       if (!active()) return;
       if (!known.size) await this.syncRecentChats(businessId);
       else await this._catchUp(businessId, client, known);
+      if (active()) await this._syncReactions(businessId, client);
       if (active()) await this._backfillMedia(businessId, client);
     } catch (err) {
       console.warn(`⚠️  Sincronización al conectar ${businessId}: ${err.message}`);
@@ -770,7 +787,7 @@ class WhatsAppManager {
       messages,
       { ...this._saveOpts(businessId), unread },
     );
-    void this._backfillMedia(businessId, client);
+    void this._syncReactions(businessId, client).then(() => this._backfillMedia(businessId, client));
     return { imported, fetched: messages.length };
   }
 
@@ -873,6 +890,110 @@ class WhatsAppManager {
         /* línea cerrándose: lo arregla la conciliación al conectar */
       }
     }, delayMs).unref?.();
+  }
+
+  /** Nombre de un contacto (agenda o perfil de WhatsApp), con caché. */
+  async _contactName(businessId, client, id) {
+    const key = `${businessId}|${id}`;
+    if (this.contactNames.has(key)) return this.contactNames.get(key);
+    let name = null;
+    try {
+      const contact = await client.getContactById(id);
+      name = contact?.name || contact?.pushname || null;
+    } catch {
+      /* sin nombre: el panel muestra el número */
+    }
+    if (this.contactNames.size > 5000) this.contactNames.clear();
+    this.contactNames.set(key, name);
+    return name;
+  }
+
+  async _toStoredReaction(businessId, client, raw) {
+    const reaction = normalizeReaction(raw);
+    if (!reaction) return null;
+    if (!reaction.fromMe) reaction.sender = await this.canonicalChatId(businessId, reaction.sender);
+    return reaction;
+  }
+
+  /** Reacción en vivo (de un contacto, de un grupo o nuestra desde el teléfono) */
+  async _onReaction(businessId, client, raw) {
+    const reaction = await this._toStoredReaction(businessId, client, raw);
+    if (!reaction) return;
+    const opts = { describe: (id) => this._contactName(businessId, client, id) };
+    const applied = await applyReaction(businessId, reaction, opts);
+    // A un mensaje que acaba de llegar: se reintenta cuando ya esté guardado
+    if (applied === null) {
+      setTimeout(() => {
+        if (this.clients.get(businessId) !== client) return;
+        applyReaction(businessId, reaction, opts).catch(() => {});
+      }, 4000).unref?.();
+    }
+  }
+
+  /**
+   * Trae las reacciones que cambiaron con el servicio apagado. Lee del almacenamiento local
+   * de WhatsApp Web (no genera tráfico) los mensajes cargados que tienen reacciones, y los
+   * que tenían alguna guardada por si se quitó.
+   */
+  async _syncReactions(businessId, client) {
+    try {
+      const stored = await messagesWithReactions(businessId);
+      const found = await client.pupPage.evaluate(
+        async (storedIds, max) => {
+          const C = window.require('WAWebCollections');
+          const had = new Set(storedIds);
+          const idOf = (m) => m.id?._serialized ?? m.id?.$1 ?? null;
+          const targets = C.Msg.getModelsArray()
+            .filter((m) => m.hasReaction || had.has(idOf(m)))
+            .slice(-max);
+          const out = [];
+          for (const m of targets) {
+            const parent = idOf(m);
+            if (!parent) continue;
+            if (!m.hasReaction) {
+              out.push({ parent, senders: [] });
+              continue;
+            }
+            try {
+              const r = await C.Reactions.find(m.id);
+              if (!r) continue;
+              const senders = r.reactions.serialize().flatMap((agg) => agg.senders || []);
+              out.push({
+                parent,
+                senders: senders.map((x) => ({
+                  msgKey: x.msgKey ?? x.id,
+                  parentMsgKey: parent,
+                  senderUserJid: x.senderUserJid,
+                  reactionText: x.reactionText,
+                  timestamp: x.timestamp,
+                })),
+              });
+            } catch {
+              /* sin datos de ese mensaje: se deja como está */
+            }
+          }
+          return out;
+        },
+        stored,
+        REACTION_SYNC_MAX,
+      );
+      const opts = { describe: (id) => this._contactName(businessId, client, id) };
+      // Sólo los mensajes que están guardados (WhatsApp Web tiene cargados también otros)
+      const saved = await storedMessageIds(businessId, found.map((f) => f.parent));
+      let changed = 0;
+      for (const item of found.filter((f) => saved.has(f.parent))) {
+        if (this.clients.get(businessId) !== client) return;
+        const current = [];
+        for (const raw of item.senders) {
+          const r = await this._toStoredReaction(businessId, client, raw);
+          if (r) current.push(r);
+        }
+        if (await replaceReactions(businessId, item.parent, current, opts)) changed++;
+      }
+      if (changed) console.log(`😀 ${businessId}: reacciones actualizadas en ${changed} mensaje(s)`);
+    } catch (err) {
+      console.warn(`⚠️  Reacciones de ${businessId}: ${err.message}`);
+    }
   }
 
   async _reconcileAcks(businessId, client, chatId) {

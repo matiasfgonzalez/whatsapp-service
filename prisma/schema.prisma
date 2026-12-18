@@ -133,8 +133,9 @@ model Message {
   timestamp     DateTime @default(now())
   createdAt     DateTime @default(now()) @map("created_at")
 
-  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  chat     Chat     @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  business  Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  chat      Chat              @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  reactions MessageReaction[]
 
   @@unique([businessId, waMessageId])
   @@index([chatId, timestamp])
@@ -142,6 +143,22 @@ model Message {
   // Búsqueda de texto (requiere la extensión pg_trgm, la crea la migración)
   @@index([body(ops: raw("gin_trgm_ops"))], type: Gin, map: "messages_body_trgm_idx")
   @@map("messages")
+}
+
+// Reacción con emoji a un mensaje: una por persona y mensaje (reaccionar de nuevo la cambia)
+model MessageReaction {
+  id         String   @id @default(uuid())
+  messageId  String   @map("message_id")
+  // "me" (nuestra línea) o el id de WhatsApp de quien reaccionó (número si se pudo resolver)
+  sender     String
+  senderName String?  @map("sender_name")
+  emoji      String
+  timestamp  DateTime
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, sender])
+  @@map("message_reactions")
 }
 
 // ─── Plantillas de mensaje (por usuario) ─────────────────

@@ -3,6 +3,7 @@ import { z } from '../lib/validation.js';
 import prisma from '../lib/prisma.js';
 import whatsappManager from '../whatsapp/whatsappManager.js';
 import { markChatRead, messageKeyId, VISIBLE_TYPE } from '../services/messageStore.js';
+import { REACTION_SELECT, withReactions } from '../services/reactions.js';
 import bus from '../lib/events.js';
 import path from 'path';
 import { absoluteMediaPath } from '../services/mediaStore.js';
@@ -166,12 +167,13 @@ router.get('/:chatId/messages', async (req, res) => {
       where: { chatId: req.params.chatId, type: VISIBLE_TYPE, ...cursor },
       orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
       take: limit,
+      include: { reactions: REACTION_SELECT },
     }),
   ]);
   if (!chat) return;
 
   res.json({
-    messages: rows.reverse(),
+    messages: rows.reverse().map(withReactions),
     hasMore: rows.length === limit,
   });
 });

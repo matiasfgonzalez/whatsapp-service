@@ -637,7 +637,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | ------- | --------------------- | ----------- |
 | `GET`   | `/`                   | Conversaciones `?businessId=&search=&filter=all\|unread\|archived&tag=<tagId>&cursor=`. Cada chat trae `tags: [{ id, name, color }]` |
 | `GET`   | `/:chatId`            | Detalle (incluye `tags` y `notesCount`) |
-| `GET`   | `/:chatId/messages`   | Mensajes `?before=<ISO>&beforeId=&limit=` (orden cronológico) |
+| `GET`   | `/:chatId/messages`   | Mensajes `?before=<ISO>&beforeId=&limit=` (orden cronológico). Cada uno trae `reactions: [{ emoji, fromMe, senderName, senderPhone, timestamp }]` (una por persona) |
 | `POST`  | `/:chatId/attachments` | Enviar archivo (multipart): `file`, `caption?`, `replyTo?`, `voice?` (`true`: nota de voz; audio Opus en WebM u Ogg, sin `caption`). Máx. `MEDIA_UPLOAD_MAX_MB` |
 | `POST`  | `/:chatId/messages`   | Responder `{ body, replyTo?, quotedMessageId? }`. `replyTo` = id interno de un mensaje del chat a citar; `quotedMessageId` = id de WhatsApp. Los mensajes traen `quotedKey`, `quotedBody`, `quotedAuthor`, `quotedFromMe` |
 | `POST`  | `/:chatId/read`       | Marca leído (DB + tildes azules en WhatsApp) |
@@ -670,7 +670,7 @@ Aceptan **cualquiera** de los dos métodos: `x-api-key: whsvc_...` (integracione
 | `GET/POST/PUT/DELETE` | `/api/v1/templates[/:id]` | Plantillas del usuario |
 | `GET`    | `/api/v1/stats`              | Métricas del día + serie de 14 días |
 | `GET`    | `/api/v1/audit-logs`         | Auditoría `?page=&limit=&action=` |
-| `GET`    | `/api/v1/events`             | **Server-Sent Events**: `session.status`, `message.new`, `message.status`, `chat.updated` |
+| `GET`    | `/api/v1/events`             | **Server-Sent Events**: `session.status`, `message.new`, `message.status`, `message.updated` (cita completada, reacciones), `chat.updated` |
 
 **Webhooks salientes (`/api/v1/webhooks`)** — POST firmado a tu URL ante cada evento.
 
