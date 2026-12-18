@@ -31,6 +31,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `authClerk`: token vacío o inválido → 401. (`57958d9`)
 
 ### Corregido
+- Al unir una conversación `@lid` con la del número de la misma persona se perdían sus etiquetas y notas internas (se borraban en cascada con el chat `@lid`), y también si estaba fijada o con el bot en pausa. Ahora pasan a la conversación que queda: etiquetas sin repetir, notas, fijada, la pausa más larga y la regla de la última respuesta automática. Probado con una base falsa (`test/mergeLidChats.test.js`) y contra Postgres con un negocio desechable.
 - Mensajes enviados que quedaban en "pendiente" aunque WhatsApp ya los había enviado. Si el ack llegaba mientras se grababa la fila, se guardaba para aplicarlo después, pero el estado inicial ya se había calculado y nadie lo aplicaba. Lo vio el responsable con dos notas de voz a un grupo donde sólo está su número. Reproducido contra la base de desarrollo, con una línea inventada y ya borrada, barriendo el momento del ack de a 10 ms: antes quedaban 4 de 29 pendientes (ack entre 170 y 200 ms de un guardado de 255 ms), ahora 0. Además, 15 s después de cada envío (`ACK_SETTLE_MS`, 0 lo apaga) se consulta a WhatsApp el estado del mensaje, por si se perdió un evento.
 - Al restaurar una línea ya vinculada, el panel mostraba unos segundos un QR que no hacía falta escanear: WhatsApp Web dice "sin vincular" antes de leer la sesión guardada. Si la línea tiene perfil guardado, el QR se retiene `RESTORE_QR_HOLD_MS` (20 s por defecto; 0 lo apaga) y solo se muestra el más nuevo. Una línea nueva lo ve al instante.
 - Las filas de tipo `album` (encabezado de un grupo de fotos) guardadas antes de ignorarlas salían como burbujas vacías. Los listados de mensajes dejan afuera los tipos de sistema.
@@ -58,9 +59,6 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en 
 - `POST /api-keys` con una clave desactivada ya no devuelve 500. (`d8517ea`)
 - Conteo de no leídos por línea excluye archivados; `logout` devuelve el código correcto; `PATCH` vacíos → 400; validación de zona horaria IANA. (`d8517ea`, `57958d9`)
 - Scheduler: no gasta intentos mientras la línea arranca ni durante la restauración tras un reinicio. (`d8517ea`)
-
-### Arreglado
-- Al unir una conversación `@lid` con la del número de la misma persona se perdían sus etiquetas y notas internas (se borraban en cascada con el chat `@lid`), y también si estaba fijada o con el bot en pausa. Ahora pasan a la conversación que queda: etiquetas sin repetir, notas, fijada, la pausa más larga y la regla de la última respuesta automática. Probado con una base falsa (`test/mergeLidChats.test.js`) y contra Postgres con un negocio desechable.
 
 ### Agregado
 - Conversaciones fijadas: `PATCH /chats/:id { pinned }` las deja arriba de `GET /chats`, la última fijada primero (máximo 5 por usuario, `409 PIN_LIMIT`). Sólo la primera página las trae y respetan el filtro y la búsqueda; las siguientes no las repiten. Archivar desfija y fijar una archivada la devuelve a la bandeja. Es una marca del panel, no cambia nada en WhatsApp. Columna `pinned_at` (migración `20261219020000_chat_pinned`).
